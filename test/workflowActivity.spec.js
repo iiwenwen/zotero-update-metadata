@@ -209,7 +209,7 @@ describe("workflowActivity（公共入口占用）", function () {
     api.resetBatchRuntimeForTests({ storage });
     class RememberDialog extends Dialog { constructor() { super(); dialogs.push(this); } }
     let calls = 0;
-    Zotero.HTTP = { ...originalHTTP, processDocuments: () => {
+    Zotero.HTTP = { ...originalHTTP, wrapDocument: () => null, request: () => {
       const index = calls++; started[index].resolve(); return gates[index].promise;
     } };
     const sourceItem = { ...item, getField: field => field === "url" ? "https://book.douban.com/subject/1/" : "" };

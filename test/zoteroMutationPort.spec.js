@@ -149,3 +149,31 @@ describe("DefaultZoteroMutationPort（fake host）", function () {
     assert.notInclude(host.calls.map((call) => call[0]), "trashItem");
   });
 });
+
+describe("DefaultZoteroRollbackPort", function () {
+  it("撤销前等待重启后尚未打开的文库载入条目数据", async function () {
+    const original = { libraries: Zotero.Libraries, items: Zotero.Items };
+    const calls = [];
+    const book = { id: 7, key: "BOOK7", libraryID: 2 };
+    Zotero.Libraries = { get: id => id === 2 && {
+      async waitForDataLoad(kind) {
+        await Promise.resolve();
+        calls.push(["load", kind]);
+      },
+    } };
+    Zotero.Items = { async getByLibraryAndKeyAsync(id, key) {
+      calls.push(["lookup", id, key]);
+      return key === book.key ? book : false;
+    } };
+    try {
+      const port = new Zotero.zmtaAddon.testApi.DefaultZoteroRollbackPort();
+      expect(await port.getItem(2, book.key)).to.equal(book);
+      expect(calls).to.deep.equal([["load", "item"], ["lookup", 2, "BOOK7"]]);
+      expect(await port.getItem(2, "MISSING")).to.equal(null);
+      expect(await port.getItem(3, book.key)).to.equal(null);
+    } finally {
+      Zotero.Libraries = original.libraries;
+      Zotero.Items = original.items;
+    }
+  });
+});

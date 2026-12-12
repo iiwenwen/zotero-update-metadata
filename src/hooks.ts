@@ -13,7 +13,7 @@ import {
 import { MAX_BATCH_ITEMS } from "./modules/batchTypes";
 import { normalizeDOI, normalizeHTTPURL } from "./modules/update/resolution";
 import { createZToolkit } from "./utils/ztoolkit";
-import { refreshMainWindowLocalization, registerItemPane, unloadItemPaneWindow, unregisterItemPane } from "./modules/itemPane";
+import { hasMultipleCollectionRows, refreshMainWindowLocalization, registerItemPane, unloadItemPaneWindow, unregisterItemPane } from "./modules/itemPane";
 import { initializeMetadataPreferences, METADATA_PREFS_PANE_ID, resetMetadataPreferences, unloadMetadataPreferences } from "./modules/itemPanePreferences";
 import { getWorkflowActivity } from "./modules/workflowActivity";
 import { ftlMessageId } from "./modules/dialogCopy";
@@ -198,7 +198,9 @@ function isRegularItem(item: any): boolean {
 export function canReviewBatchItems(items: any[], mainWin?: any): boolean {
   if (items.length === 0 || items.length > MAX_BATCH_ITEMS || !items.every(isRegularItem)) return false;
   try {
-    if (mainWin?.ZoteroPane?.canEdit?.() === false) return false;
+    const pane = mainWin?.ZoteroPane;
+    // 合并视图中 canEdit 只反映焦点文库，实际能否审核由每条所选条目的权限决定。
+    if (pane?.canEdit?.() === false && !hasMultipleCollectionRows(pane)) return false;
     if (items.length !== 1) return items.some((item) => item.isEditable?.() !== false);
     const item = items[0];
     if (item.isEditable?.() === false) return false;

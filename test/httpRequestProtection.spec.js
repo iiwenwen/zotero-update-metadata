@@ -77,6 +77,26 @@ describe("HTTP 请求保护（fake host/route，零网络零写库）", function
     } catch (error) { expect(error.message).to.equal("cancelled"); }
     expect(cancel.calls).to.have.length(1);
   });
+  it("默认 Web 宿主收到 429 时让插件直接处理响应", async function () {
+    const originalHTTP = Zotero.HTTP;
+    const calls = [];
+    Zotero.HTTP = { ...originalHTTP, async request(method, url, options) {
+      calls.push({ method, url, options });
+      throw Object.assign(new Error("The host received 429"), {
+        status: 429, xmlhttp: { getResponseHeader: () => "0" },
+      });
+    } };
+    try {
+      const url = "https://limited.test/article";
+      let error;
+      try { await api.createWebTranslatorAdapter().translate(url); } catch (cause) { error = cause; }
+      expect(calls).to.deep.equal([{ method: "GET", url, options: {
+        responseType: "document", errorDelayMax: 0, noRetryOnThrottle: true,
+      } }]);
+      expect(error?.retryable).to.equal(false);
+      expect(error?.diagnostic).to.include({ httpStatus: 429, retryAfterMs: 0 });
+    } finally { Zotero.HTTP = originalHTTP; }
+  });
   it("Web和Search包装异常保留XHR状态及Retry-After秒数，并禁止立即重试", async function () {
     const cause = Object.assign(new Error("Too many requests"), {
       xmlhttp: { status: 429, responseURL: "https://limited.test/a", getResponseHeader: () => "120" },

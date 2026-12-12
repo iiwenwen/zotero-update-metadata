@@ -54,7 +54,15 @@ export interface EvidenceWebTranslator extends WebTranslator {
 
 function defaultHost(): WebTranslatorHost {
   return {
-    processDocuments: (url, visitor) => Zotero.HTTP.processDocuments(url, visitor),
+    async processDocuments(url, visitor) {
+      // processDocuments 不会把重试选项传给 HTTP.request。交给插件批次统一处理重试和限流。
+      const xhr = await Zotero.HTTP.request("GET", url, {
+        responseType: "document",
+        errorDelayMax: 0,
+        noRetryOnThrottle: true,
+      });
+      return [await visitor(Zotero.HTTP.wrapDocument(xhr.response, xhr.responseURL))];
+    },
     createWebTranslator: () => new Zotero.Translate.Web(),
     getZoteroVersion: () => typeof Zotero?.version === "string" ? Zotero.version : undefined,
   };

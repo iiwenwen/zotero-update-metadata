@@ -63,6 +63,22 @@ describe("UI功能对齐（真实调用链的离线边界）", function () {
     expect(context.map(m => m.l10nID)).to.deep.equal(["zmta-review-update-menu-label", "zmta-use-doi-menu-label"]);
     expect(tools.map(m => m.l10nID)).to.deep.equal(["zmta-inspect-batches-menu-label", "zmta-retry-failed-menu-label", "zmta-undo-batch-menu-label"]);
   });
+  it("多库混选时只读文库获得焦点也允许审核可写条目", function () {
+    const row = { editable: false };
+    const pane = { canEdit: () => false, getCollectionTreeRows: () => [row, { editable: true }] };
+    const [menu] = api.buildBatchMenuEntries({ ZoteroPane: pane });
+    const item = { isRegularItem: () => true, isEditable: () => true };
+    const readOnly = { ...item, isEditable: () => false };
+    const enabled = (items) => {
+      let value;
+      menu.onShowing(null, { items, setEnabled: result => { value = result; } });
+      return value;
+    };
+    expect(enabled([item, readOnly])).to.equal(true);
+    expect(enabled([readOnly, readOnly])).to.equal(false);
+    pane.getCollectionTreeRows = () => [row];
+    expect(enabled([item, readOnly])).to.equal(false);
+  });
   it("恢复查找带出其他条目的真实未选状态，不因重开窗口重新预选", async function () {
     const ready = preview(); const failed = { ...preview(), itemID: 2, itemKey: "B", status: "failed", normalizedDOI: "10.1234/a", fields: [] };
     let request;

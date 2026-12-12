@@ -155,6 +155,21 @@ describe("原生条目侧栏离线机制", function () {
     expect(unsubscribed).to.equal(1);
   });
 
+  it("合并侧栏以当前条目的权限为准，单库仍要求宿主可编辑", function () {
+    const item = ref();
+    const win = windowFor(item);
+    win.ZoteroPane.owner = win;
+    win.editable = false;
+    const readOnly = { ...item, isEditable: () => false };
+    win.ZoteroPane.getCollectionTreeRows = () => [{}, {}];
+    expect(api.getItemPaneState(win, item, false, "library").eligibility).to.equal("ready");
+    win.selected = [readOnly];
+    expect(api.getItemPaneState(win, readOnly, false, "library").eligibility).to.equal("readonly");
+    win.selected = [item];
+    win.ZoteroPane.getCollectionTreeRows = () => [{}];
+    expect(api.getItemPaneState(win, item, false, "library").eligibility).to.equal("readonly");
+  });
+
   it("热升级保留旧FTL链接时刷新插件资源，并翻译header与动态HTML文案", async function () {
     const win = windowFor();
     const latest = new Map([

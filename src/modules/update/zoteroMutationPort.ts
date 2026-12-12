@@ -264,7 +264,11 @@ export class DefaultZoteroRollbackPort {
     return createdItemFingerprint(item);
   }
   async getItem(libraryID: number, itemKey: string): Promise<any | null> {
-    return Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
+    const library = Zotero.Libraries.get(libraryID);
+    if (!library) return null;
+    // 重启后从未打开的文库可能只加载条目身份。先等宿主载入字段和子项。
+    await library.waitForDataLoad("item");
+    return (await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey)) || null;
   }
 
   getField(item: any, field: string): unknown {
