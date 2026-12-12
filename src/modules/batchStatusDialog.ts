@@ -1,3 +1,4 @@
+import { batchItemKey } from "./update/contracts";
 import { trackPluginDialog } from "./dialogLifecycle";
 import { mountMetadataNavigation } from "./metadataNavigation";
 import { DIALOG_STYLES, markDialogWindow } from "./dialogStyles";
@@ -267,8 +268,8 @@ function buildItem(
       ...(locate ? [{ tag: "button", namespace: "html", attributes: { type: "button" },
         properties: {
           textContent: copy.text("dlg-history-locate"),
-          disabled: !locatable?.has(item.itemKey),
-          title: locatable?.has(item.itemKey) ? copy.text("dlg-history-locate-title") : copy.text("dlg-history-locate-disabled"),
+          disabled: !locatable?.has(batchItemKey(item)),
+          title: locatable?.has(batchItemKey(item)) ? copy.text("dlg-history-locate-title") : copy.text("dlg-history-locate-disabled"),
         },
         listeners: [{ type: "click", listener: () => locate(item) }] }] : []),
       ...(showTechnicalDetails
@@ -335,6 +336,11 @@ export function buildBatchStatusDialogLayout(
           styles: { margin: "0 0 5px", fontSize: "18px", overflowWrap: "anywhere" } },
         { tag: "div", namespace: "html", properties: { textContent: state }, styles: { marginBottom: "3px", fontWeight: "600" } },
         { tag: "div", namespace: "html", id: metaID, classList: ["zmta-status-muted"], properties: { textContent: "" }, styles: { margin: "3px 0 18px", color: "var(--zmta-muted)", fontSize: "12px" } },
+        ...(batch.ambiguous || batch.incomplete ? [{
+          tag: "p", namespace: "html", properties: { textContent: batch.ambiguous
+            ? localized("旧记录无法确认文库归属。请手动核对，不要按此记录撤销。", "This record cannot identify the library. Verify it manually. Undo is unavailable.")
+            : localized("更新曾中断。请定位原条目，逐项对照更新前后的值，并检查新增附件和笔记。计划中的操作可能已写入，请勿直接重复执行。", "This update was interrupted. Locate the original item, compare the values and check new attachments and notes. Planned changes may already be saved. Do not repeat them without checking.") },
+        }] : []),
         ...(showTechnicalDetails
           ? [buildTechnicalDetails([
             `${localized("更新编号：", "Update ID: ")}${batch.batchId}`,
@@ -343,7 +349,7 @@ export function buildBatchStatusDialogLayout(
           ], copy)]
           : []),
         ...(batch.items.length
-          ? batch.items.map((item, itemIndex) => buildItem(item, `${index}-${itemIndex}`, copy, fills, showTechnicalDetails, actions.locate, options.locatableItemKeys))
+          ? batch.items.map((item, itemIndex) => buildItem(item, `${index}-${itemIndex}`, copy, fills, showTechnicalDetails, batch.ambiguous ? undefined : actions.locate, options.locatableItemKeys))
           : [{ tag: "div", namespace: "html", classList: ["zmta-status-muted"], properties: { textContent: copy.text("dlg-history-no-items") }, styles: { color: "var(--zmta-muted)" } }]),
       ],
     };
@@ -421,7 +427,8 @@ export function showBatchStatusDialog(
         void observer.onLocate!(item).catch(error => {
           if (!owned?.active()) return;
           const message = dialog.window?.document?.getElementById("zmta-records-message");
-          if (message) message.textContent = error instanceof Error ? error.message : copy.text("dlg-history-locate-failed");
+          Zotero.debug(`[zmta] 定位失败：${error}`);
+          if (message) message.textContent = copy.text("dlg-history-locate-failed");
         });
       } : undefined });
       fills = built.fills;

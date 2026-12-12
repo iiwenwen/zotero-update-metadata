@@ -65,11 +65,19 @@ describe("交付安全收口F1/F2（生产函数与内存端口，不启动Zoter
         else i.creators = [{ creatorType: "author", name: "Human" }];
         throw new Error("synthetic rollback save rejection");
       };
-      const result = await journal.rollbackLatest(p);
+      const originalDebug = Zotero.debug;
+      const diagnostics = [];
+      let result;
+      try {
+        Zotero.debug = message => diagnostics.push(message);
+        result = await journal.rollbackLatest(p);
+      } finally { Zotero.debug = originalDebug; }
       expect(kind === "field" ? p.item.fields.title : p.item.creators[0].name).to.equal("Human");
       expect(p.calls.saves).to.equal(1);
       expect(result).to.include({ rolledBack: 0, conflicts: 1, failed: 0 });
-      expect(result.items[0].operations[0].message).to.include("synthetic rollback save rejection");
+      expect(diagnostics.join(" ")).to.include("synthetic rollback save rejection");
+      expect(result.items[0].operations[0].message).to.include("保留当前值");
+      expect(JSON.stringify([result, await journal.getHistoryBatches()])).not.to.include("synthetic rollback save rejection");
     });
 
     it(`F1 ${kind}：无并发保存失败仍恢复调用前值，不额外保存`, async function () {
@@ -106,7 +114,7 @@ describe("交付安全收口F1/F2（生产函数与内存端口，不启动Zoter
     expect(resolved.evidence.outcome).to.equal("candidate");
     const candidate = resolved.candidate;
     const preview = api.candidateToBatchPreview(p.item, candidate, () => "valid");
-    return { itemID: p.item.id, itemKey: p.item.key, candidate, candidateDigest: api.createCandidateDigest(candidate),
+    return { itemID: p.item.id, libraryID: p.item.libraryID, itemKey: p.item.key, candidate, candidateDigest: api.createCandidateDigest(candidate),
       routeId: "url.web", identityConfirmed: true,
       fields: kind === "field" ? preview.fields.filter((f) => f.field === "abstractNote") : [],
       creators: kind === "creators" ? { local: copy(oldCreators), incoming: copy(newCreators) } : undefined,
@@ -313,7 +321,7 @@ describe("交付安全收口F1/F2（生产函数与内存端口，不启动Zoter
       if (changed) p.item.fields.publisher = "New Press";
       const fresh = await selection(p, "note", { publisher: p.item.fields.publisher });
       const previous = { batchId: "retry", total: 1, applied: 0, partial: 0, failed: 1, skipped: 0,
-        items: [{ itemID: 77, itemKey: "CLOSURE1", status: "failed", operations: [{ kind: "note", identity: original.notes[0].batchOperationId, status: "failed" }] }] };
+        items: [{ itemID: 77, libraryID: 1, itemKey: "CLOSURE1", status: "failed", operations: [{ kind: "note", identity: original.notes[0].batchOperationId, status: "failed" }] }] };
       const resolver = { resolve: async () => ({ candidate: fresh.candidate, attempts: [], terminalOutcome: "candidate" }) };
       const result = await api.retryFailedBatch([original], previous, { port: p, getItem: p.getItem, resolver });
       expect(p.calls.notes).to.equal(changed ? 0 : 1);

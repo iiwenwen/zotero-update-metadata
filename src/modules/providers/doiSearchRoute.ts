@@ -1,3 +1,4 @@
+import { isbnConflict, localIdentifiers } from "../update/identityReview";
 import type {
   CandidateAttachment,
   CandidateCreator,
@@ -313,7 +314,7 @@ export class DOISearchRoute implements ResolutionRoute {
         errorCode: "identity-evidence-missing",
       }));
     }
-    if (translatedDOI !== doi) {
+    if (translatedDOI !== doi || isbnConflict(request.item.fields.ISBN, translation.item.ISBN)) {
       return failure(evidenceBase(request, fetchedAt, "identifier-conflict", {
         returned,
         translation,
@@ -362,6 +363,7 @@ export class DOISearchRoute implements ResolutionRoute {
     const candidate: CandidateEnvelope = {
       providerId: PROVIDER_ID,
       item: metadataItem(request.item),
+      ...localIdentifiers(request.item.fields),
       evidence: {
         providerId: PROVIDER_ID,
         sourceURL: `https://doi.org/${doi}`,

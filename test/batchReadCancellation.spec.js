@@ -32,7 +32,7 @@ describe("只读候选取消与默认豆瓣诊断（离线）", function () {
 
   it("默认豆瓣路线包装后仍保留标题解析原因，不误报网络故障", async function () {
     const originalHTTP = Zotero.HTTP, originalTranslate = Zotero.Translate, originalLocale = Zotero.locale;
-    Zotero.HTTP = { ...originalHTTP, processDocuments: async (_url, visitor) => [visitor({})] };
+    Zotero.HTTP = { ...originalHTTP, request: async () => ({ response: {} }), wrapDocument: response => response };
     Zotero.Translate = { Web: class {
       setDocument() {} getTranslators() { return Promise.resolve([{ label: "Douban" }]); }
       setTranslator() {} translate() { return Promise.reject(new Error("No title specified for item")); }

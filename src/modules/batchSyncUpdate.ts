@@ -17,7 +17,7 @@ import {
 } from "./batchTypes";
 import { createDoubanProvider, extractDoubanSubject } from "./providers/doubanProvider";
 import { createDOISearchRoute } from "./providers/doiSearchRoute";
-import { createURLWebRoute, isbnValues } from "./providers/urlWebRoute";
+import { createURLWebRoute } from "./providers/urlWebRoute";
 import { createMockMetadataResolver } from "./providers/mockMetadataResolver";
 import { ChangeExecutor } from "./update/changeExecutor";
 import type {
@@ -29,8 +29,8 @@ import type {
   SourceEvidence,
   ZoteroMutationPort,
 } from "./update/contracts";
-import { toJournalOperationKind } from "./update/contracts";
-import { assertLocalIdentityEvidence } from "./update/identityReview";
+import { batchItemKey, sameBatchItem, toJournalOperationKind } from "./update/contracts";
+import { assertLocalIdentityEvidence, doiSnapshot, isbnValues } from "./update/identityReview";
 import {
   candidateToBatchPreview,
   selectionSourceEvidence,
@@ -66,6 +66,7 @@ declare const __testBuild__: boolean;
 declare const __mockAcquisition__: boolean;
 
 export interface BatchOperationEvent {
+  libraryID: number;
   batchId: string;
   itemID: number;
   itemKey: string;
@@ -421,6 +422,7 @@ async function preflightBatchWith(
       stage: "item-complete",
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       title: preview.title,
       status: preview.status,
       message: preview.message,
@@ -443,6 +445,7 @@ async function preflightBatchWith(
         stage: "item-start",
         itemID: snapshot.itemID,
         itemKey: snapshot.itemKey,
+        libraryID: snapshot.libraryID,
         title: snapshot.title,
       });
       let editable = true;
@@ -469,6 +472,7 @@ async function preflightBatchWith(
             stage: "route-start",
             itemID: snapshot.itemID,
             itemKey: snapshot.itemKey,
+            libraryID: snapshot.libraryID,
             title: snapshot.title,
             routeId: "url.web",
             attempt: 1,
@@ -497,6 +501,7 @@ async function preflightBatchWith(
               stage: "route-start",
               itemID: snapshot.itemID,
               itemKey: snapshot.itemKey,
+              libraryID: snapshot.libraryID,
               title: snapshot.title,
               routeId,
               attempt,
@@ -576,17 +581,26 @@ async function defaultGetItem(itemID: number): Promise<any> {
   return Zotero.Items.getAsync(itemID);
 }
 
+class SelectionError extends Error {}
+
+function applyFailure(error: unknown): string {
+  if (error instanceof SelectionError) return error.message;
+  Zotero.debug(`[zmta] 写入失败：${errorMessage(error)}`);
+  return localized("未能完成更新。请查看更新记录并核对条目。", "The update did not finish. Check update history and the item.");
+}
+
 function validateSelectionItem(selection: BatchItemSelection, item: any, appliedFields: ReadonlyMap<string, unknown> = new Map(), appliedCreators?: readonly CandidateCreator[]): void {
-  if (!item || Number(item.id) !== selection.itemID || String(item.key || "") !== selection.itemKey) {
-    throw new Error(localized("条目不存在或身份不匹配", "The item no longer exists or its identity has changed."));
+  if (!item || Number(item.id) !== selection.itemID || String(item.key || "") !== selection.itemKey
+    || Number(item.libraryID) !== selection.libraryID) {
+    throw new SelectionError(localized("条目不存在或身份不匹配", "The item no longer exists or its identity has changed."));
   }
-  if (!isBibliographicItem(item) || item.deleted || item.isFeedItem === true) throw new Error(localized("条目已不可用", "The item is no longer available."));
+  if (!isBibliographicItem(item) || item.deleted || item.isFeedItem === true) throw new SelectionError(localized("条目已不可用", "The item is no longer available."));
   if (typeof item.isEditable === "function" && item.isEditable() !== true) {
-    throw new Error(localized("条目已变为只读，未写入", "The item is now read-only. Nothing was saved."));
+    throw new SelectionError(localized("条目已变为只读，未写入", "The item is now read-only. Nothing was saved."));
   }
   if (selection.candidate) {
     if (selection.candidate.identityReview?.required && !selection.identityConfirmed) {
-      throw new Error(localized("候选身份尚未由用户确认，未写入", "The source identity has not been confirmed. Nothing was saved."));
+      throw new SelectionError(localized("候选身份尚未由用户确认，未写入", "The source identity has not been confirmed. Nothing was saved."));
     }
     if (selection.candidate.identityReview?.required) {
       assertLocalIdentityEvidence(selection.candidate.identityReview, snapshotProviderItem(item).fields, appliedFields, appliedCreators);
@@ -597,60 +611,56 @@ function validateSelectionItem(selection: BatchItemSelection, item: any, applied
       || selection.candidate.item.itemKey !== selection.itemKey
       || selection.candidate.item.libraryID !== Number(item.libraryID)
     ) {
-      throw new Error(localized("候选与当前条目身份不匹配", "The source does not match the current item."));
+      throw new SelectionError(localized("候选与当前条目身份不匹配", "The source does not match the current item."));
     }
     if (
       selection.candidate.itemType !== currentType
       || selection.candidate.item.itemType !== currentType
     ) {
-      throw new Error(localized("审核后条目类型已变化，未写入", "The item type changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后条目类型已变化，未写入", "The item type changed after review. Nothing was saved."));
     }
     const candidateRoute = selection.candidate.evidence.routeId;
     if (selection.routeId && candidateRoute !== selection.routeId) {
-      throw new Error(localized("候选路线与审核时不一致，未写入", "The source route has changed since review. Nothing was saved."));
+      throw new SelectionError(localized("候选路线与审核时不一致，未写入", "The source route has changed since review. Nothing was saved."));
     }
     const digest = createCandidateDigest(selection.candidate);
     if (selection.candidateDigest && digest !== selection.candidateDigest) {
-      throw new Error(localized("候选内容与审核时不一致，未写入", "The source content has changed since review. Nothing was saved."));
+      throw new SelectionError(localized("候选内容与审核时不一致，未写入", "The source content has changed since review. Nothing was saved."));
     }
     const evidenceDOI = normalizeDOI(selection.candidate.evidence.identifiers
       .find((entry) => entry.type.toLowerCase() === "doi")?.value);
-    const expectedDOI = appliedFields.has("DOI")
-      ? normalizeDOI(appliedFields.get("DOI"))
-      : selection.normalizedDOI || evidenceDOI;
-    const expectedISBNs = selection.candidate.evidence.identifiers
-      .filter((entry) => entry.type.toLowerCase() === "isbn")
-      .flatMap((entry) => isbnValues(entry.value));
-    if (expectedISBNs.length > 0) {
-      const currentISBNs = isbnValues(item.getField?.("ISBN"));
-      const localISBNs = appliedFields.has("ISBN") ? isbnValues(appliedFields.get("ISBN")) : selection.candidate.localIdentifiers
-        ?.filter((entry) => entry.type.toLowerCase() === "isbn")
-        .flatMap((entry) => isbnValues(entry.value));
-      if (!currentISBNs.some((value) => expectedISBNs.includes(value))
-        || (localISBNs && JSON.stringify([...localISBNs].sort()) !== JSON.stringify([...currentISBNs].sort()))) {
-        throw new Error(localized("审核后 ISBN 已变化或来源 ISBN 不一致，未写入", "The ISBN changed after review or does not match the source. Nothing was saved."));
-      }
+    const candidate = selection.candidate;
+    const originalDOI = candidate.originalDOI ?? selection.normalizedDOI ?? evidenceDOI;
+    const expectedDOI = appliedFields.has("DOI") ? doiSnapshot(appliedFields.get("DOI")) : originalDOI;
+    if (expectedDOI != null && (doiSnapshot(item.getField?.("DOI")) !== expectedDOI
+      || (expectedDOI && evidenceDOI && expectedDOI !== evidenceDOI))) {
+      throw new SelectionError(localized("审核后 DOI 已变化或来源 DOI 不一致，未写入", "The DOI changed after review or does not match the source. Nothing was saved."));
     }
-    if (expectedDOI) {
-      const currentDOI = normalizeDOI(item.getField?.("DOI"));
-      if (currentDOI !== expectedDOI || (evidenceDOI && evidenceDOI !== expectedDOI)) {
-        throw new Error(localized("审核后 DOI 已变化或来源 DOI 不一致，未写入", "The DOI changed after review or does not match the source. Nothing was saved."));
+    const sourceISBNs = candidate.evidence.identifiers
+      .filter(entry => entry.type.toLowerCase() === "isbn").flatMap(entry => isbnValues(entry.value));
+    const originalISBNs = appliedFields.has("ISBN") ? isbnValues(appliedFields.get("ISBN")) :
+      candidate.localIdentifiers?.filter(entry => entry.type.toLowerCase() === "isbn").flatMap(entry => isbnValues(entry.value)).sort();
+    if (sourceISBNs.length || originalISBNs) {
+      const current = isbnValues(item.getField?.("ISBN"));
+      if ((sourceISBNs.length && !current.some(value => sourceISBNs.includes(value)))
+        || (originalISBNs && JSON.stringify(originalISBNs) !== JSON.stringify(current))) {
+        throw new SelectionError(localized("审核后 ISBN 已变化或来源 ISBN 不一致，未写入", "The ISBN changed after review or does not match the source. Nothing was saved."));
       }
     }
   }
   const currentURL = getItemURL(item);
   if (!selection.candidate || selection.candidate.providerId === "douban") {
     const expectedURL = appliedFields.has("url") ? String(appliedFields.get("url")) : selection.candidate?.evidence.sourceURL;
-    if (!currentURL || !extractDoubanSubject(currentURL)) throw new Error(localized("条目不再具有豆瓣图书 URL", "The item no longer has a Douban Books URL."));
+    if (!currentURL || !extractDoubanSubject(currentURL)) throw new SelectionError(localized("条目不再具有豆瓣图书 URL", "The item no longer has a Douban Books URL."));
     if (expectedURL && !isSameDoubanBook(expectedURL, currentURL)) {
-      throw new Error(localized("审核后豆瓣图书编号已变化，未写入", "The Douban book identifier changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后豆瓣图书编号已变化，未写入", "The Douban book identifier changed after review. Nothing was saved."));
     }
   } else if (selection.candidate.evidence.routeId === "url.web") {
     if (
       !currentURL
       || normalizeHTTPURL(currentURL) !== normalizeHTTPURL(appliedFields.has("url") ? appliedFields.get("url") : selection.candidate.evidence.sourceURL)
     ) {
-      throw new Error(localized("审核后来源 URL 已变化，未写入", "The source URL changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后来源 URL 已变化，未写入", "The source URL changed after review. Nothing was saved."));
     }
   }
 }
@@ -698,6 +708,7 @@ function legacyEvent(event: ChangeOperationEvent): BatchOperationEvent {
     batchId: event.planId,
     itemID: event.item.itemID,
     itemKey: event.item.itemKey,
+    libraryID: event.item.libraryID,
     kind: toJournalOperationKind(operation.kind),
     identity: field ? operation.field : operation.operationId,
     status: event.status,
@@ -722,6 +733,7 @@ function mapItemResult(
   return {
     itemID: itemResult.item.itemID,
     itemKey: itemResult.item.itemKey,
+    libraryID: itemResult.item.libraryID,
     title: itemResult.item.title,
     status: itemResult.status,
     operations: itemResult.operations.map((result) => {
@@ -766,18 +778,21 @@ export async function applyBatch(
     catch (error) { Zotero.debug(`[zmta] 进度显示失败：${error}`); }
   };
   for (const selection of executionSelections) {
+    selection.libraryID ??= selection.candidate?.item.libraryID;
     let item: any;
     try {
       item = await getItem(selection.itemID);
+      if (__testBuild__ && !selection.candidate) selection.libraryID ??= Number(item?.libraryID);
       validateSelectionItem(selection, item);
     } catch (error) {
       complete({
         itemID: selection.itemID,
         itemKey: selection.itemKey,
+        libraryID: selection.libraryID,
         title: selection.itemKey || String(selection.itemID),
         status: "failed",
         operations: [],
-        message: errorMessage(error),
+        message: applyFailure(error),
       });
       continue;
     }
@@ -789,8 +804,8 @@ export async function applyBatch(
         batchId,
         [selection],
         new Date().toISOString(),
-        new Map([[selection.itemKey, ref]]),
-        evidence ? new Map([[selection.itemKey, evidence]]) : new Map(),
+        new Map([[batchItemKey(selection), ref]]),
+        evidence ? new Map([[batchItemKey(selection), evidence]]) : new Map(),
       );
       const executor = new ChangeExecutor(
         mutationPort(item, dependencies),
@@ -805,10 +820,11 @@ export async function applyBatch(
       complete({
         itemID: ref.itemID,
         itemKey: ref.itemKey,
+        libraryID: ref.libraryID,
         title: ref.title,
         status: "failed",
         operations: [],
-        message: errorMessage(error),
+        message: applyFailure(error),
       });
     }
   }
@@ -867,6 +883,7 @@ function retrySelection(
   return {
     itemID: original.itemID,
     itemKey: original.itemKey,
+    libraryID: original.libraryID,
     fields: filteredFields,
     creators,
     attachments: filteredAttachments,
@@ -904,10 +921,10 @@ export function buildRetryReviewPreview(original: BatchItemSelection, preview: B
 function bindRetrySelections(previews: BatchItemPreview[], selected: BatchItemSelection[]): BatchItemSelection[] {
   const seen = new Set<string>();
   return selected.map(selection => {
-    const preview = previews.find(p => p.itemID === selection.itemID && p.itemKey === selection.itemKey && p.status === "ready");
-    if (!preview || seen.has(selection.itemKey) || preview.candidateDigest !== selection.candidateDigest
+    const preview = previews.find(p => sameBatchItem(p, selection) && p.status === "ready");
+    if (!preview || seen.has(batchItemKey(selection)) || preview.candidateDigest !== selection.candidateDigest
       || (preview.identityReview?.required && !selection.identityConfirmed)) throw new Error(localized("重试选择不属于本次审核", "The retry selection does not belong to this review."));
-    seen.add(selection.itemKey);
+    seen.add(batchItemKey(selection));
     const bind = <T>(available: T[], chosen: T[]): T[] => {
       const used = new Set<number>();
       return chosen.map(value => {
@@ -931,22 +948,26 @@ export async function retryFailedBatch(
   dependencies: BatchRetryDependencies = {},
 ): Promise<BatchRunResult> {
   const getItem = dependencies.getItem || defaultGetItem;
-  const previousByKey = new Map(previousResult.items.map((item) => [item.itemKey, item]));
-  const retryableOriginals = originalSelections.filter((selection) => {
-    const previous = previousByKey.get(selection.itemKey);
-    return hasRetryableBatchOperations(previous);
-  });
-  const items: any[] = [];
-  for (const selection of retryableOriginals) {
+  const items = [];
+  const retryableOriginals: BatchItemSelection[] = [];
+  const previousByKey = new Map<string, BatchItemResult>();
+  for (const selection of originalSelections) {
     if (dependencies.signal?.aborted) break;
+    const previous = previousResult.items.find(entry => sameBatchItem(entry, selection));
+    if (!previous || !hasRetryableBatchOperations(previous)) continue;
     try {
       const item = await getItem(selection.itemID);
-      if (item) items.push(item);
+      if (!item) continue;
+      const original = selection;
+      if (!sameBatchItem(original, itemRef(item))) continue;
+      items.push(item);
+      retryableOriginals.push(original);
+      previousByKey.set(batchItemKey(original), previous);
     } catch {
       // 无法读取的条目不会进入重新预检。
     }
   }
-  const originalsByKey = new Map(retryableOriginals.map((selection) => [selection.itemKey, selection]));
+  const originalsByKey = new Map(retryableOriginals.map(selection => [batchItemKey(selection), selection]));
   const preflightDependencies = {
     fetch: dependencies.fetch,
     provider: dependencies.provider,
@@ -957,7 +978,7 @@ export async function retryFailedBatch(
   const previews = dependencies.fetch || dependencies.provider
     ? await preflightBatch(items, preflightDependencies)
     : await preflightBatchWith(items, preflightDependencies, (resolver, request) => {
-      const original = originalsByKey.get(request.item.itemKey);
+      const original = originalsByKey.get(batchItemKey(request.item));
       return original?.routeId === "doi.search"
         ? resolver.resolveDOI(request)
         : resolver.resolve(request);
@@ -965,12 +986,12 @@ export async function retryFailedBatch(
   if (dependencies.signal?.aborted) {
     throw new BatchPreflightCancelledError(previews.length, items.length);
   }
-  const previewsByKey = new Map(previews.map((preview) => [preview.itemKey, preview]));
+  const previewsByKey = new Map(previews.map((preview) => [batchItemKey(preview), preview]));
   let retries: BatchItemSelection[] = [];
   if (dependencies.review) {
     const eligible = retryableOriginals.flatMap(original => {
-      const preview = previewsByKey.get(original.itemKey);
-      const previous = previousByKey.get(original.itemKey);
+      const preview = previewsByKey.get(batchItemKey(original));
+      const previous = previousByKey.get(batchItemKey(original));
       return preview && previous ? [buildRetryReviewPreview(original, preview, previous)] : [];
     });
     const reviewed = await dependencies.review(JSON.parse(JSON.stringify(eligible)));
@@ -979,8 +1000,8 @@ export async function retryFailedBatch(
     if (!retries.length) throw new BatchPreflightCancelledError(previews.length, items.length);
   } else {
     for (const original of retryableOriginals) {
-      const previous = previousByKey.get(original.itemKey);
-      const preview = previewsByKey.get(original.itemKey);
+      const previous = previousByKey.get(batchItemKey(original));
+      const preview = previewsByKey.get(batchItemKey(original));
       if (!previous || !preview) continue;
       const selection = retrySelection(original, preview, previous);
       if (selection) retries.push(selection);

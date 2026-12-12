@@ -1,3 +1,4 @@
+import { isbnConflict, localIdentifiers } from "../update/identityReview";
 import type {
   CandidateAttachment,
   CandidateCreator,
@@ -285,6 +286,7 @@ export class DoubanProvider implements MetadataProvider<DoubanSource> {
     return {
       providerId: this.id,
       item: metadataItemRef(request.item),
+      ...localIdentifiers(request.item.fields),
       evidence: {
         providerId: this.id,
         sourceURL: url,
@@ -300,6 +302,10 @@ export class DoubanProvider implements MetadataProvider<DoubanSource> {
   }
 
   verify(candidate: CandidateEnvelope, request: ProviderFetchRequest): void {
+    const isbn = candidate.fields.find(entry => entry.field === "ISBN")?.value;
+    if (isbnConflict(request.item.fields.ISBN, isbn)) {
+      throw new ProviderError(this.id, "source-mismatch", "来源 ISBN 与本地条目不一致", false);
+    }
     const expectedSubject = request.identifiers
       .find((entry) => entry.type === DOUBAN_IDENTIFIER_TYPE)?.value;
     const translatedURL = candidate.fields.find((entry) => entry.field === "url")?.value;

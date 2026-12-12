@@ -14,7 +14,7 @@ import type {
   MetadataItemRef,
   SourceEvidence,
 } from "./contracts";
-import { createChangePlan, type ChangePlan } from "./contracts";
+import { batchItemKey, sameBatchItem, createChangePlan, type ChangePlan } from "./contracts";
 import type { ProviderItemSnapshot } from "./provider";
 import { createCandidateDigest, normalizeDOI } from "./resolution";
 
@@ -377,7 +377,7 @@ function fallbackItemRef(selection: BatchItemSelection): MetadataItemRef {
   return {
     itemID: selection.itemID,
     itemKey: selection.itemKey,
-    libraryID: 0,
+    libraryID: selection.libraryID,
     itemType: "book",
     title: selection.itemKey || String(selection.itemID),
   };
@@ -437,16 +437,21 @@ export function selectionsToChangePlan(
     planId,
     createdAt,
     items: selections.map((selection) => {
+      const key = batchItemKey(selection);
+      const item = itemRefs.get(key) || selection.candidate?.item || fallbackItemRef(selection);
+      if (!sameBatchItem(item, selection) || (selection.candidate && !sameBatchItem(item, selection.candidate.item))) {
+        throw new Error(localized("审核条目与更新计划不一致，未执行。", "The reviewed item does not match the update plan."));
+      }
       const operations = selectionOperations(selection);
       if (operations.length > 0 && selection.candidate?.identityReview?.required && !selection.identityConfirmed) {
         throw new Error(`候选身份尚未由用户确认，拒绝生成写入计划：${selection.itemKey}`);
       }
-      const evidence = selectionSourceEvidence(selection) || fallbackEvidence.get(selection.itemKey);
+      const evidence = selectionSourceEvidence(selection) || fallbackEvidence.get(key);
       if (operations.length > 0 && !evidence) {
         throw new Error(`缺少来源证据，拒绝生成写入计划：${selection.itemKey}`);
       }
       return {
-        item: itemRefs.get(selection.itemKey) || selection.candidate?.item || fallbackItemRef(selection),
+        item,
         evidence: evidence ? [evidence] : [],
         operations,
       };

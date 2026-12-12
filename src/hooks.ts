@@ -2,7 +2,7 @@ import { PLUGIN_ID, PLUGIN_NAME } from "./config";
 // 生命周期 hooks（参考 template src/hooks.ts）
 // 注意：toolkit 6.0.0 不含菜单工具，菜单直接使用 Zotero 原生 MenuManager。
 import {
-  getBatchRuntimeCapabilities,
+  getBatchRuntimeCapabilities, undoDisabledMessage,
   initializeBatchRuntimeState,
   inspectBatchStatus,
   rollbackLatestBatch,
@@ -13,7 +13,7 @@ import {
 import { MAX_BATCH_ITEMS } from "./modules/batchTypes";
 import { normalizeDOI, normalizeHTTPURL } from "./modules/update/resolution";
 import { createZToolkit } from "./utils/ztoolkit";
-import { refreshMainWindowLocalization, registerItemPane, unloadItemPaneWindow, unregisterItemPane } from "./modules/itemPane";
+import { hasMultipleCollectionRows, refreshMainWindowLocalization, registerItemPane, unloadItemPaneWindow, unregisterItemPane } from "./modules/itemPane";
 import { initializeMetadataPreferences, METADATA_PREFS_PANE_ID, resetMetadataPreferences, unloadMetadataPreferences } from "./modules/itemPanePreferences";
 import { getWorkflowActivity } from "./modules/workflowActivity";
 import { ftlMessageId } from "./modules/dialogCopy";
@@ -198,7 +198,9 @@ function isRegularItem(item: any): boolean {
 export function canReviewBatchItems(items: any[], mainWin?: any): boolean {
   if (items.length === 0 || items.length > MAX_BATCH_ITEMS || !items.every(isRegularItem)) return false;
   try {
-    if (mainWin?.ZoteroPane?.canEdit?.() === false) return false;
+    const pane = mainWin?.ZoteroPane;
+    // 合并视图中 canEdit 只反映焦点文库，实际能否审核由每条所选条目的权限决定。
+    if (pane?.canEdit?.() === false && !hasMultipleCollectionRows(pane)) return false;
     if (items.length !== 1) return items.some((item) => item.isEditable?.() !== false);
     const item = items[0];
     if (item.isEditable?.() === false) return false;
@@ -316,14 +318,10 @@ function buildTaskMenuEntries(mainWin: any): any[] {
           l10nID: "zmta-undo-batch-menu-label",
           onShowing: (_event: any, context: any = {}) => {
             const capabilities = getBatchRuntimeCapabilities();
-            setMenuEnabled(
-              context,
-              getWorkflowActivity() === "idle"
-                && capabilities.loaded
-                && !capabilities.journalError
-                && capabilities.incompleteCount === 0
-                && capabilities.hasUndoableBatch,
-            );
+            const idle = getWorkflowActivity() === "idle";
+            setMenuEnabled(context, idle && capabilities.loaded && capabilities.hasUndoableBatch);
+            if (idle && capabilities.undoReason) context.menuElem?.setAttribute?.("tooltiptext", undoDisabledMessage(capabilities.undoReason));
+            else context.menuElem?.removeAttribute?.("tooltiptext");
           },
           onCommand: (_event: any, context: any = {}) => { Zotero.debug("[zmta-ui] tools:undo command"); void rollbackLatestBatch(menuWindow(context, mainWin), addon.data.ztoolkit); },
         },

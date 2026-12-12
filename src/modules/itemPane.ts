@@ -48,6 +48,10 @@ function sameItem(first: ItemRef | null, second: ItemRef | null): boolean {
     && first.itemID === second.itemID && first.itemKey === second.itemKey);
 }
 
+export function hasMultipleCollectionRows(pane?: { getCollectionTreeRows?(): readonly unknown[] }): boolean {
+  return (pane?.getCollectionTreeRows?.().length ?? 0) > 1;
+}
+
 /** 只读宿主当前选择和权限，不探测Translator，不获取候选。 */
 export function getItemPaneState(win: any, paneItem: any, editable: boolean, tabType: string): PaneState {
   const empty = (eligibility: Eligibility): PaneState => ({ eligibility, itemRef: null, sourceHint: "none" });
@@ -69,7 +73,8 @@ export function getItemPaneState(win: any, paneItem: any, editable: boolean, tab
     const url = normalizeHTTPURL(rawURL);
     const doi = normalizeDOI(rawDOI);
     const sourceHint = url && doi ? "both" : url ? "url" : doi ? "doi" : "none";
-    const writable = editable === true && pane.canEdit?.() === true && item.isEditable?.() === true;
+    const writable = item.isEditable?.() === true
+      && (hasMultipleCollectionRows(pane) || (editable === true && pane.canEdit?.() === true));
     return { eligibility: !writable ? "readonly" : sourceHint === "none"
       ? (rawURL || rawDOI ? "invalid-source" : "missing-source") : "ready", itemRef: ref, item, sourceHint };
   } catch {

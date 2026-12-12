@@ -5,9 +5,9 @@ describe("workflowActivity（公共入口占用）", function () {
   let alerts;
   const previous = {
     batchId: "old", total: 1, applied: 0, partial: 0, skipped: 0, failed: 1,
-    items: [{ itemID: 1, itemKey: "A", status: "failed", operations: [] }],
+    items: [{ itemID: 1, itemKey: "A", libraryID: 1, status: "failed", operations: [] }],
   };
-  const selection = { itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] };
+  const selection = { itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] };
   const item = { id: 1, key: "A", libraryID: 1, itemType: "book", isRegularItem: () => true, getField: () => "" };
 
   function deferred() {
@@ -166,7 +166,7 @@ describe("workflowActivity（公共入口占用）", function () {
     api.resetBatchRuntimeForTests({ confirmUndo: async () => true, journal: {
       getLatestUndoableBatch: async () => ({ batchId: "old", items: [] }),
       rollbackLatest: async () => { calls += 1; await gate.promise; throw new Error("回退失败"); },
-      getInspectableBatches: async () => { refreshing.resolve(); await refreshGate.promise; return []; },
+      getUndoState: async () => { refreshing.resolve(); await refreshGate.promise; return { hasUndoableBatch: false }; },
     } });
     const pending = api.rollbackLatestBatch();
     try {
@@ -209,7 +209,7 @@ describe("workflowActivity（公共入口占用）", function () {
     api.resetBatchRuntimeForTests({ storage });
     class RememberDialog extends Dialog { constructor() { super(); dialogs.push(this); } }
     let calls = 0;
-    Zotero.HTTP = { ...originalHTTP, processDocuments: () => {
+    Zotero.HTTP = { ...originalHTTP, wrapDocument: () => null, request: () => {
       const index = calls++; started[index].resolve(); return gates[index].promise;
     } };
     const sourceItem = { ...item, getField: field => field === "url" ? "https://book.douban.com/subject/1/" : "" };

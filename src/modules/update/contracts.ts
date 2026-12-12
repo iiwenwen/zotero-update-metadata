@@ -8,10 +8,21 @@ export const UPDATE_OPERATION_KINDS = Object.freeze([
 export type ChangeOperationKind = typeof UPDATE_OPERATION_KINDS[number];
 export type JournalOperationKind = "field" | "creators" | "attachment" | "note";
 
-export interface MetadataItemRef {
-  readonly itemID: number;
-  readonly itemKey: string;
+export interface BatchItemRef {
   readonly libraryID: number;
+  readonly itemKey: string;
+  readonly itemID: number;
+}
+
+export function batchItemKey(ref: Pick<BatchItemRef, "libraryID" | "itemKey">): string {
+  return `${ref.libraryID}:${ref.itemKey}`;
+}
+
+export function sameBatchItem(a: BatchItemRef, b: BatchItemRef): boolean {
+  return a.itemID === b.itemID && a.itemKey === b.itemKey && a.libraryID === b.libraryID;
+}
+
+export interface MetadataItemRef extends BatchItemRef {
   readonly itemType: string;
   readonly title: string;
 }
@@ -106,6 +117,7 @@ export interface CandidateEnvelope {
   /** 强标识不足但组合证据达到最低门槛时，必须在字段审核前单独确认身份。 */
   readonly identityReview?: CandidateIdentityReview;
   /** 本次身份门实际依赖的本地标识符快照，只用于审核后复核。 */
+  readonly originalDOI?: string;
   readonly localIdentifiers?: readonly SourceIdentifier[];
 }
 

@@ -261,6 +261,7 @@ export function createCandidateDigest(candidate: CandidateEnvelope): string {
     attachments: candidate.attachments,
     notes: candidate.notes,
     identityReview: candidate.identityReview,
+    originalDOI: candidate.originalDOI,
     localIdentifiers: candidate.localIdentifiers,
   };
   return `fnv1a:${fnv1a(JSON.stringify(canonicalize(payload)))}`;

@@ -111,6 +111,7 @@ describe("DOI fallback 批量链路集成（纯 fake，不联网不写真实库�
     return {
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       attachments: preview.attachments,
       notes: preview.notes,
@@ -144,7 +145,7 @@ describe("DOI fallback 批量链路集成（纯 fake，不联网不写真实库�
     const preview = (await api.preflightBatch([local], { resolver: resolverFor(mismatched) }))[0];
 
     expect(preview.status).to.equal("blocked");
-    expect(preview.message).to.include("类型不一致");
+    expect(preview.message).to.include("来源条目类型与当前条目不一致");
     expect(preview.fields).to.deep.equal([]);
     expect(local.counters).to.deep.equal({ set: 0, save: 0 });
   });
@@ -179,6 +180,7 @@ describe("DOI fallback 批量链路集成（纯 fake，不联网不写真实库�
       items: [{
         itemID: local.id,
         itemKey: local.key,
+        libraryID: local.libraryID,
         title: local.fields.title,
         status: "failed",
         operations: [{ kind: "field", identity: "publisher", status: "failed" }],

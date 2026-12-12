@@ -153,15 +153,15 @@ describe("URLWebRoute（纯 fixture，不联网）", function () {
   });
 
   it("无 DOI 时 ISBN 一致直接证明身份，ISBN 冲突仍阻断", async function () {
-    const local = item({ fields: { DOI: "", ISBN: "9787300000001", title: "图书" }, itemType: "book" });
+    const local = item({ fields: { DOI: "", ISBN: "9780306406157", title: "图书" }, itemType: "book" });
     const same = await route(fakeTranslator(translatedItem({
-      DOI: "", ISBN: "978-7-300-00000-1", title: "其他标题", itemType: "book",
+      DOI: "", ISBN: "978-0-306-40615-7", title: "其他标题", itemType: "book",
     }))).attempt(request({ item: local, doi: null }));
     expect(same.evidence.outcome).to.equal("candidate");
     expect(same.candidate.identityReview).to.equal(undefined);
 
     const conflict = await route(fakeTranslator(translatedItem({
-      DOI: "", ISBN: "9787300000002", title: "图书", itemType: "book",
+      DOI: "", ISBN: "9780140328721", title: "图书", itemType: "book",
     }))).attempt(request({ item: local, doi: null }));
     expect(conflict.evidence.outcome).to.equal("identifier-conflict");
     expect(conflict.candidate).to.equal(null);
