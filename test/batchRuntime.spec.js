@@ -159,11 +159,11 @@ describe("batchRuntime（核心与持久日志接线）", function () {
   });
 
   it("journal 损坏时能力查询 fail closed，不伪装成空记录", async function () {
-    const selection = { itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] };
+    const selection = { itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] };
     const result = {
       batchId: "retryable-but-broken",
       total: 1, applied: 0, partial: 0, skipped: 0, failed: 1,
-      items: [{ itemID: 1, itemKey: "A", title: "A", status: "failed", operations: [] }],
+      items: [{ itemID: 1, itemKey: "A", libraryID: 1, title: "A", status: "failed", operations: [] }],
     };
     api.resetBatchRuntimeForTests({
       storage: {
@@ -267,11 +267,11 @@ describe("batchRuntime（核心与持久日志接线）", function () {
       }
     }
     const storage = new api.MemoryBatchJournalStorage();
-    const selection = { itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] };
+    const selection = { itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] };
     const previous = {
       batchId: "previous-boundary",
       total: 1, applied: 0, partial: 0, skipped: 0, failed: 1,
-      items: [{ itemID: 1, itemKey: "A", title: "A", status: "failed", operations: [] }],
+      items: [{ itemID: 1, itemKey: "A", libraryID: 1, title: "A", status: "failed", operations: [] }],
     };
     api.resetBatchRuntimeForTests({
       storage,
@@ -284,7 +284,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
         return {
           batchId: dependencies.batchId,
           total: 1, applied: 0, partial: 0, skipped: 1, failed: 0,
-          items: [{ itemID: 1, itemKey: "A", title: "A", status: "skipped", operations: [] }],
+          items: [{ itemID: 1, itemKey: "A", libraryID: 1, title: "A", status: "skipped", operations: [] }],
         };
       },
     });
@@ -302,7 +302,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
   });
 
   it("当前会话只有 failed/partial 项时才开放重试能力", async function () {
-    const selection = { itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] };
+    const selection = { itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] };
     const result = {
       batchId: "retryable",
       total: 1,
@@ -310,7 +310,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
       partial: 0,
       skipped: 0,
       failed: 1,
-      items: [{ itemID: 1, itemKey: "A", title: "A", status: "failed", operations: [] }],
+      items: [{ itemID: 1, itemKey: "A", libraryID: 1, title: "A", status: "failed", operations: [] }],
     };
     api.resetBatchRuntimeForTests({
       storage: new api.MemoryBatchJournalStorage(),
@@ -376,7 +376,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
       open() { this.buttons["zmta-preflight-cancel"].callback(); }
     }
     const storage = new api.MemoryBatchJournalStorage();
-    const selection = { itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] };
+    const selection = { itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] };
     const previous = {
       batchId: "previous",
       total: 1,
@@ -384,7 +384,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
       partial: 0,
       skipped: 0,
       failed: 1,
-      items: [{ itemID: 1, itemKey: "A", title: "A", status: "failed", operations: [] }],
+      items: [{ itemID: 1, itemKey: "A", libraryID: 1, title: "A", status: "failed", operations: [] }],
     };
     api.resetBatchRuntimeForTests({
       storage,
@@ -488,6 +488,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
     const storage = new api.MemoryBatchJournalStorage();
     const selection = {
       itemID: 7,
+      libraryID: 9,
       itemKey: "BOOK0007",
       fields: [{ field: "title", local: "旧", incoming: "新", isConflict: true, defaultChecked: false }],
       attachments: [],
@@ -500,7 +501,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
       partial: 0,
       skipped: 0,
       failed: 1,
-      items: [{ itemID: 7, itemKey: "BOOK0007", title: "旧", status: "failed", operations: [] }],
+      items: [{ itemID: 7, itemKey: "BOOK0007", libraryID: 9, title: "旧", status: "failed", operations: [] }],
     };
     let translatorRequests = 0;
     api.resetBatchRuntimeForTests({
@@ -521,7 +522,7 @@ describe("batchRuntime（核心与持久日志接线）", function () {
           partial: 0,
           skipped: 0,
           failed: 1,
-          items: [{ itemID: 7, itemKey: "BOOK0007", title: "当前标题", status: "failed", operations: [] }],
+          items: [{ itemID: 7, itemKey: "BOOK0007", libraryID: 9, title: "当前标题", status: "failed", operations: [] }],
         };
       },
     });

@@ -19,6 +19,7 @@ export interface BatchPreflightProgress {
   readonly total: number;
   readonly itemID?: number;
   readonly itemKey?: string;
+  readonly libraryID?: number;
   readonly title?: string;
   readonly routeId?: SourceRouteId;
   readonly attempt?: number;
@@ -46,7 +47,11 @@ export interface BatchExcludedField {
   readonly message: string;
 }
 
+export type UndoReason = "incomplete" | "ambiguous" | "already-undone" | "empty" | "unavailable";
+
 export interface BatchRuntimeCapabilities {
+  readonly undoReason?: UndoReason;
+  readonly undoBatchId?: string;
   readonly loaded: boolean;
   readonly journalError?: string;
   readonly incompleteCount: number;
@@ -126,6 +131,7 @@ export interface BatchItemPreview {
 }
 
 export interface BatchItemSelection {
+  libraryID: number;
   itemID: number;
   itemKey: string;
   fields: BatchFieldCandidate[];
@@ -152,6 +158,7 @@ export interface BatchOperationResult {
 }
 
 export interface BatchItemResult {
+  libraryID: number;
   itemID: number;
   itemKey: string;
   title: string;
@@ -171,6 +178,7 @@ export interface BatchRunResult {
 }
 
 export interface JournalFieldChange {
+  rollbackFailed?: boolean;
   field: string;
   before: any;
   after: any;
@@ -182,6 +190,7 @@ export interface JournalFieldChange {
 }
 
 export interface JournalCreatorsChange {
+  rollbackFailed?: boolean;
   before: readonly CandidateCreator[];
   after: readonly CandidateCreator[];
   status: BatchOperationStatus;
@@ -191,6 +200,7 @@ export interface JournalCreatorsChange {
 }
 
 export interface JournalCreatedItem {
+  rollbackFailed?: boolean;
   kind: "attachment" | "note";
   itemKey: string;
   status: BatchOperationStatus;
@@ -217,6 +227,7 @@ export interface JournalItemRecord {
 }
 
 export interface BatchJournalRecord {
+  identityVersion?: 2;
   batchId: string;
   createdAt: string;
   completedAt?: string;
@@ -249,6 +260,7 @@ export interface BatchInspectionOperation {
 }
 
 export interface BatchInspectionItem {
+  readonly libraryID: number;
   readonly itemID: number;
   readonly itemKey: string;
   readonly title: string;
@@ -257,6 +269,7 @@ export interface BatchInspectionItem {
 }
 
 export interface BatchInspectionBatch {
+  readonly ambiguous?: boolean;
   readonly batchId: string;
   readonly createdAt: string;
   readonly completedAt?: string;

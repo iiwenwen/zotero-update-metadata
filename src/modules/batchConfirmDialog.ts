@@ -1,3 +1,4 @@
+import { batchItemKey, sameBatchItem } from "./update/contracts";
 import { trackPluginDialog } from "./dialogLifecycle";
 import { mountReviewNavigation } from "./metadataNavigation";
 import { DIALOG_STYLES, markDialogWindow } from "./dialogStyles";
@@ -305,6 +306,7 @@ function getDefaultBatchSelections(previews: BatchItemPreview[], defaults: Revie
     .map((preview) => ({
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields.filter(getBatchFieldDefaultChecked),
       creators: preview.creators?.defaultChecked ? preview.creators : undefined,
       attachments: defaults.attachments ? [...preview.attachments] : [],
@@ -339,7 +341,7 @@ function refreshBatchSelectionUI(previews: BatchItemPreview[], doc: Document, co
   const summaryDetail = doc.getElementById("zmta-batch-summary-detail");
   if (summaryDetail) copy.apply(summaryDetail, "dlg-review-summary-detail", { fills, replaces, attachments: summary.attachments, notes: summary.notes });
   previews.forEach((preview, itemIndex) => {
-    const selection = selections.find((entry) => entry.itemID === preview.itemID);
+    const selection = selections.find((entry) => sameBatchItem(entry, preview));
     const selected = selection ? summarizeBatchSelections([selection]) : null;
     const count = selected ? selected.fields + selected.creators + selected.attachments + selected.notes : 0;
     const identityConfirmed = !preview.identityReview?.required || Boolean(selection?.identityConfirmed);
@@ -777,7 +779,7 @@ export function buildBatchDialogLayout(
     notes: options.selectionDefaults?.notes === true,
   });
   const summary = summarizeBatchPreviews(previews);
-  const presetFor = (preview: BatchItemPreview) => options.initialSelections?.find(s => s.itemID === preview.itemID && s.itemKey === preview.itemKey && s.candidateDigest === preview.candidateDigest);
+  const presetFor = (preview: BatchItemPreview) => options.initialSelections?.find(s => sameBatchItem(s, preview) && s.candidateDigest === preview.candidateDigest);
   const defaultSelections = previews.filter(p => p.status === "ready").flatMap(p => {
     const preset = presetFor(p);
     return preset ? (p.identityReview?.required && !preset.identityConfirmed ? [] : [preset]) : getDefaultBatchSelections([p], defaults);
@@ -907,6 +909,7 @@ export function collectBatchSelections(previews: BatchItemPreview[], doc: any): 
     selections.push({
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields.filter((_candidate, candidateIndex) => Boolean(doc.getElementById(checkboxID("field", itemIndex, candidateIndex))?.checked)),
       creators: preview.creators && doc.getElementById(creatorsCheckboxID(itemIndex))?.checked
         ? preview.creators
@@ -975,7 +978,7 @@ export function showBatchConfirmDialog(
           const doc = dialog?.window?.document;
           const snapshot = previews.filter(p => p.status === "ready").map(p => {
             const i = previews.indexOf(p);
-            return { itemID: p.itemID, itemKey: p.itemKey, candidateDigest: p.candidateDigest,
+            return { itemID: p.itemID, itemKey: p.itemKey, libraryID: p.libraryID, candidateDigest: p.candidateDigest,
               fields: p.fields.filter((_f, j) => doc?.getElementById(checkboxID("field", i, j))?.checked),
               creators: p.creators && doc?.getElementById(creatorsCheckboxID(i))?.checked ? p.creators : undefined,
               attachments: p.attachments.filter((_a, j) => doc?.getElementById(checkboxID("attachment", i, j))?.checked),
@@ -998,7 +1001,7 @@ export function showBatchConfirmDialog(
           const doc = dialog.window.document;
           doc.documentElement?.classList?.add("zmta-review-window");
           const firstReady = Math.max(0, previews.findIndex(p => p.status === "ready"));
-          const key = (p: BatchItemPreview) => `${p.itemID}:${p.itemKey}`;
+          const key = batchItemKey;
           const navigation = mountReviewNavigation(dialog.window, "zmta-review-navigation", previews.map((p, i) => ({
             key: key(p), title: p.title || p.itemKey, metaID: `zmta-batch-item-meta-${i}`,
             state: () => p.status !== "ready" ? "blocked" : p.identityReview?.required && !(doc.getElementById(identityCheckboxID(i)) as HTMLInputElement | null)?.checked ? "identity" : "ready",

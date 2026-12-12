@@ -37,7 +37,7 @@ if (process.argv[2]) mocha.grep(new RegExp(process.argv[2]));
 for (const file of [
   "updateContracts", "resolutionContracts", "doiNormalizer", "doiFallbackResolver",
   "webTranslator", "searchTranslator", "mockMetadataResolver", "httpRequestProtection",
-  "changeExecutor", "batchJournal", "batchInspection", "zoteroMutationPort", "deliverySafety",
+  "changeExecutor", "batchJournal", "batchIdentity", "batchInspection", "zoteroMutationPort", "deliverySafety",
   "asyncMutationBoundaries", "deliveryClosure", "review006Fixes", "review006Followup",
 ]) {
   const filename = path.join(root, `test/${file}.spec.js`);

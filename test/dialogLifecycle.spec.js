@@ -233,7 +233,7 @@ describe("本插件Dialog卸载生命周期（离线机制）", function () {
 
   it("撤销确认已resolve但await未续跑时shutdown，不能执行旧授权", async function () {
     let writes = 0;
-    api.resetBatchRuntimeForTests({ journal: { getLatestUndoableBatch: async () => batch(), getInspectableBatches: async () => [], rollbackLatest: async () => { writes++; } } });
+    api.resetBatchRuntimeForTests({ journal: { getLatestUndoableBatch: async () => batch(), getUndoState: async () => ({ hasUndoableBatch: false }), rollbackLatest: async () => { writes++; } } });
     const pending = api.rollbackLatestBatch(undefined, { Dialog });
     for (let i = 0; i < 20 && !Dialog.instances.some(d => d.layout?.id === "zmta-undo-scope"); i++) await flush();
     Dialog.instances.find(d => d.layout?.id === "zmta-undo-scope").click("zmta-undo-confirm");
@@ -243,7 +243,7 @@ describe("本插件Dialog卸载生命周期（离线机制）", function () {
 
   it("重试确认已resolve但旧scope被撤销时，不开始journal或执行", async function () {
     const p = preview(); const storage = new api.MemoryBatchJournalStorage(); let starts = 0;
-    const previous = { ...result(), failed: 1, items: [{ itemID: 1, itemKey: "A", status: "failed", operations: [{ kind: "field", identity: "title", status: "failed" }] }] };
+    const previous = { ...result(), failed: 1, items: [{ itemID: 1, itemKey: "A", libraryID: 1, status: "failed", operations: [{ kind: "field", identity: "title", status: "failed" }] }] };
     api.resetBatchRuntimeForTests({ storage, retryState: { selections: [{ ...p, fields: p.fields }], result: previous },
       retryGetItem: async () => ({ id: 1, key: "A", libraryID: 1, getField: () => "样本" }),
       retryRunner: async (_selections, _result, dependencies) => {
@@ -303,8 +303,8 @@ describe("本插件Dialog卸载生命周期（离线机制）", function () {
     const storage = new api.MemoryBatchJournalStorage(); let finish;
     const gate = new Promise(resolve => { finish = resolve; });
     let focus = 0; const win = { closed: false, focus() { focus++; } };
-    const previous = { ...result(), failed: 1, items: [{ itemID: 1, itemKey: "A", status: "failed", operations: [] }] };
-    api.resetBatchRuntimeForTests({ storage, retryState: { selections: [{ itemID: 1, itemKey: "A", fields: [], attachments: [], notes: [] }], result: previous },
+    const previous = { ...result(), failed: 1, items: [{ itemID: 1, itemKey: "A", libraryID: 1, status: "failed", operations: [] }] };
+    api.resetBatchRuntimeForTests({ storage, retryState: { selections: [{ itemID: 1, itemKey: "A", libraryID: 1, fields: [], attachments: [], notes: [] }], result: previous },
       retryGetItem: async () => ({ id: 1, key: "A", libraryID: 1, getField: () => "样本" }),
       retryRunner: async (selections, _result, dependencies) => {
         await dependencies.onResolvedSelections(selections); await gate; return { ...previous, batchId: dependencies.batchId };
@@ -321,14 +321,14 @@ describe("本插件Dialog卸载生命周期（离线机制）", function () {
   it("撤销取消/结果完成后恢复原窗，执行与结果期间不抢焦点", async function () {
     let focus = 0, writes = 0;
     const win = { closed: false, focus() { focus++; } };
-    api.resetBatchRuntimeForTests({ journal: { getLatestUndoableBatch: async () => batch(), getInspectableBatches: async () => [], rollbackLatest: async () => { writes++; } } });
+    api.resetBatchRuntimeForTests({ journal: { getLatestUndoableBatch: async () => batch(), getUndoState: async () => ({ hasUndoableBatch: false }), rollbackLatest: async () => { writes++; } } });
     let pending = api.rollbackLatestBatch(win, { Dialog });
     for (let i = 0; i < 20 && !Dialog.instances.some(d => d.layout?.id === "zmta-undo-scope"); i++) await flush();
     expect(focus).to.equal(0); Dialog.instances.find(d => d.layout?.id === "zmta-undo-scope").click("zmta-undo-cancel");
     await pending; expect(focus).to.equal(1); expect(writes).to.equal(0);
     focus = 0; Dialog.instances = [];
     let finish; const gate = new Promise(resolve => { finish = resolve; });
-    api.resetBatchRuntimeForTests({ confirmUndo: async () => true, journal: { getLatestUndoableBatch: async () => batch(), getInspectableBatches: async () => [],
+    api.resetBatchRuntimeForTests({ confirmUndo: async () => true, journal: { getLatestUndoableBatch: async () => batch(), getUndoState: async () => ({ hasUndoableBatch: false }),
       rollbackLatest: async () => { writes++; await gate; return { batchId: "b", rolledBack: 0, conflicts: 0, failed: 0, items: [] }; } } });
     pending = api.rollbackLatestBatch(win, { Dialog });
     for (let i = 0; i < 20 && !Dialog.instances.some(d => d.layout?.id === "zmta-execution"); i++) await flush();
@@ -355,7 +355,7 @@ describe("本插件Dialog卸载生命周期（离线机制）", function () {
 
   it("父结果先关闭时等待子记录退出，再回已知主窗，不聚焦失效父窗", async function () {
     let focus = 0; const main = { closed: false, focus() { focus++; } };
-    api.resetBatchRuntimeForTests({ confirmUndo: async () => true, journal: { getLatestUndoableBatch: async () => batch(), getInspectableBatches: async () => [],
+    api.resetBatchRuntimeForTests({ confirmUndo: async () => true, journal: { getLatestUndoableBatch: async () => batch(), getUndoState: async () => ({ hasUndoableBatch: false }),
       rollbackLatest: async () => ({ batchId: "b", rolledBack: 0, conflicts: 0, failed: 0, items: [] }) } });
     const pending = api.rollbackLatestBatch(main, { Dialog });
     for (let i = 0; i < 20 && !Dialog.instances.some(d => d.layout?.id === "zmta-workflow-result"); i++) await flush();

@@ -1,3 +1,5 @@
+import { batchItemKey, sameBatchItem } from "./update/contracts";
+import type { UndoReason } from "./batchTypes";
 import { getPluginDialogScope, isPluginDialogScopeActive, restorePluginWindowFocus } from "./dialogLifecycle";
 import { openExecutionDialog, showUndoConfirmation, showWorkflowResult, EXECUTION_COPY_IDS, UNDO_COPY_IDS, RESULT_COPY_IDS, type ExecutionDialog } from "./workflowDialogs";
 import {
@@ -14,7 +16,7 @@ import { openBatchPreflightDialog, BATCH_PREFLIGHT_COPY_IDS } from "./batchPrefl
 import { showBatchStatusDialog, BATCH_STATUS_COPY_IDS } from "./batchStatusDialog";
 import { createDialogCopy, type DialogCopy, type MessageId } from "./dialogCopy";
 import {
-  BatchJournal,
+  BatchJournal, IncompleteBatchBlocksRollbackError,
   type BatchJournalStorage,
   type JournalBatchItemInput,
 } from "./batchJournal";
@@ -114,7 +116,7 @@ function getJournal(): BatchJournal {
 function hasRetryableItems(): boolean {
   if (!retryState) return false;
   return retryState.selections.some((selection) => {
-    const result = retryState!.result.items.find((item) => item.itemKey === selection.itemKey);
+    const result = retryState!.result.items.find((item) => sameBatchItem(item, selection));
     return hasRetryableBatchOperations(result);
   });
 }
@@ -125,21 +127,11 @@ export function getBatchRuntimeCapabilities(): BatchRuntimeCapabilities {
 
 export async function refreshBatchRuntimeCapabilities(): Promise<BatchRuntimeCapabilities> {
   try {
-    const inspectable = await getJournal().getInspectableBatches();
-    const incomplete = inspectable.filter((batch) => batch.incomplete);
-    const latestTerminal = inspectable.find((batch) => !batch.incomplete);
-    const hasUndoableBatch = incomplete.length === 0 && Boolean(
-      latestTerminal &&
-      latestTerminal.status !== "rolled-back" &&
-      latestTerminal.status !== "rollback-partial" &&
-      latestTerminal.items.some((item) => item.operations.some((operation) => operation.status === "applied")),
-    );
+    const state = await getJournal().getUndoState();
     runtimeCapabilities = Object.freeze({
       loaded: true,
-      incompleteCount: incomplete.length,
+      ...state,
       hasRetryableItems: hasRetryableItems(),
-      hasUndoableBatch,
-      hasInspectableBatches: inspectable.length > 0,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -147,6 +139,7 @@ export async function refreshBatchRuntimeCapabilities(): Promise<BatchRuntimeCap
     runtimeCapabilities = Object.freeze({
       loaded: true,
       journalError: message,
+      undoReason: "unavailable",
       incompleteCount: 0,
       hasRetryableItems: false,
       hasUndoableBatch: false,
@@ -156,13 +149,23 @@ export async function refreshBatchRuntimeCapabilities(): Promise<BatchRuntimeCap
   return getBatchRuntimeCapabilities();
 }
 
+export function undoDisabledMessage(reason?: UndoReason): string {
+  switch (reason) {
+    case "incomplete": return localized("有较新的未完成更新。请在工具菜单中查看更新记录，逐项核对。", "A newer update is unfinished. Check each item in Tools → View Update History.");
+    case "ambiguous": return localized("旧记录无法确定条目所属的文库，只能查看。", "The library cannot be determined from this record. It is read-only.");
+    case "already-undone": return localized("最近的更新已执行过撤销。请查看更新记录。", "Undo was already attempted for the latest update. Check update history.");
+    case "unavailable": return localized("无法读取更新记录，暂时不能撤销。", "Update history is unavailable. Undo is disabled.");
+    default: return localized("最近没有可以撤销的更新。", "There is no recent update to undo.");
+  }
+}
+
 export async function initializeBatchRuntimeState(win?: any): Promise<BatchRuntimeCapabilities> {
   const capabilities = await refreshBatchRuntimeCapabilities();
   if (!incompleteAlertShown && !capabilities.journalError && capabilities.incompleteCount > 0) {
     incompleteAlertShown = true;
     alertUser(win, localized(
-      `检测到 ${capabilities.incompleteCount} 次未完成的更新。\n插件不会自动继续或撤销；请从“工具 → 查看更新记录”检查，期间撤销入口保持禁用。`,
-      `${capabilities.incompleteCount} unfinished batch(es) detected.\nThe plugin will not automatically resume or undo them. Check Tools → View Update History; undo remains disabled until then.`,
+      `检测到 ${capabilities.incompleteCount} 次未完成的更新。\n插件不会自动继续或撤销；请从“工具 → 查看更新记录”逐项核对。`,
+      `${capabilities.incompleteCount} unfinished batch(es) detected.\nThe plugin will not automatically resume or undo them. Check each item in Tools → View Update History.`,
     ));
   }
   return capabilities;
@@ -192,10 +195,10 @@ export async function inspectBatchStatus(win?: any, ztoolkit?: any, options: { b
     }
     const locatable = new Set<string>();
     if (win?.ZoteroPane?.selectItem) {
-      for (const item of batches.flatMap(batch => [...batch.items])) {
+      for (const item of batches.flatMap(batch => batch.ambiguous ? [] : [...batch.items])) {
         try {
           const current = await Zotero.Items.getAsync(item.itemID);
-          if (current && current.key === item.itemKey && !current.deleted) locatable.add(item.itemKey);
+          if (current && current.libraryID === item.libraryID && current.key === item.itemKey && !current.deleted) locatable.add(batchItemKey(item));
         } catch { /* 仍可阅读记录，不允许误定位另一个条目 */ }
       }
     }
@@ -205,7 +208,7 @@ export async function inspectBatchStatus(win?: any, ztoolkit?: any, options: { b
         onReloadRequest: () => { reload = true; },
         onLocate: async (item) => {
           const current = await Zotero.Items.getAsync(item.itemID);
-          if (!isPluginDialogScopeActive(dialogScope) || !win || win.closed || !current || current.key !== item.itemKey || current.deleted) throw new Error(localized("原条目或窗口已不可用。更新记录仍可查看。", "The original item or window is unavailable. You can still view the update record."));
+          if (!isPluginDialogScopeActive(dialogScope) || !win || win.closed || !current || current.libraryID !== item.libraryID || current.key !== item.itemKey || current.deleted) throw new Error(localized("原条目或窗口已不可用。更新记录仍可查看。", "The original item or window is unavailable. You can still view the update record."));
           await win.ZoteroPane.selectItem(item.itemID);
           win.focus?.();
         },
@@ -250,27 +253,27 @@ function journalItems(
   selections: BatchItemSelection[],
   previews: BatchItemPreview[],
 ): JournalBatchItemInput[] {
-  const byKey = new Map(previews.map((preview) => [preview.itemKey, preview]));
+  const byKey = new Map(previews.map(preview => [batchItemKey(preview), preview]));
   return selections.map((selection) => {
-    const preview = byKey.get(selection.itemKey);
+    const preview = byKey.get(batchItemKey(selection));
+    if (!preview || !sameBatchItem(selection, preview)) throw new Error("审核条目已变化");
     return {
       itemID: selection.itemID,
       itemKey: selection.itemKey,
-      libraryID: Number(preview?.libraryID || 0),
-      title: preview?.title || selection.itemKey,
+      libraryID: preview.libraryID,
+      title: preview.title || selection.itemKey,
     };
   });
 }
 
 function retryJournalItems(selections: BatchItemSelection[], items: any[]): JournalBatchItemInput[] {
-  const byKey = new Map(items.filter(Boolean).map((item) => [String(item.key || ""), item]));
-  return selections.map((selection) => {
-    const item = byKey.get(selection.itemKey);
+  return selections.map(selection => {
+    const item = items.find(entry => entry && entry.id === selection.itemID && entry.key === selection.itemKey
+      && entry.libraryID === selection.libraryID);
+    if (!item) throw new Error("重试条目已变化");
     return {
-      itemID: selection.itemID,
-      itemKey: selection.itemKey,
-      libraryID: Number(item?.libraryID || 0),
-      title: item ? String(item.getField?.("title") || selection.itemKey) : selection.itemKey,
+      itemID: selection.itemID, itemKey: selection.itemKey, libraryID: item.libraryID,
+      title: String(item.getField?.("title") || selection.itemKey),
     };
   });
 }
@@ -281,10 +284,12 @@ export function createJournalCallback(
   sourceEvidence: ReadonlyMap<string, NonNullable<BatchItemSelection["candidate"]>["evidence"]> = new Map(),
 ) {
   return async (event: BatchOperationEvent): Promise<void> => {
+    const target = event.libraryID === undefined ? event.itemKey : event;
+    const sourceKey = typeof target === "string" ? target : batchItemKey(target);
     const preserveApplied = event.status === "failed" && event.recoveryRequired === true;
     if (event.kind === "field") {
       if (event.status === "planned") {
-        await batchJournal.planField(event.batchId, event.itemKey, {
+        await batchJournal.planField(event.batchId, target, {
           field: event.identity,
           before: event.before,
           after: event.after,
@@ -292,7 +297,7 @@ export function createJournalCallback(
       } else if (event.status === "applied" || event.status === "failed") {
         await batchJournal.resolveField(
           event.batchId,
-          event.itemKey,
+          target,
           event.identity,
           event.status,
           event.message,
@@ -301,8 +306,8 @@ export function createJournalCallback(
           event.recoveryRequired,
         );
         if (event.status === "applied") {
-          const evidence = sourceEvidence.get(event.itemKey);
-          if (evidence) await batchJournal.recordSourceEvidence(event.batchId, event.itemKey, evidence);
+          const evidence = sourceEvidence.get(sourceKey);
+          if (evidence) await batchJournal.recordSourceEvidence(event.batchId, target, evidence);
         }
       }
       return;
@@ -310,14 +315,14 @@ export function createJournalCallback(
 
     if (event.kind === "creators") {
       if (event.status === "planned") {
-        await batchJournal.planCreators(event.batchId, event.itemKey, {
+        await batchJournal.planCreators(event.batchId, target, {
           before: event.before,
           after: event.after,
         });
       } else if (event.status === "applied" || event.status === "failed") {
         await batchJournal.resolveCreators(
           event.batchId,
-          event.itemKey,
+          target,
           event.status,
           event.message,
           preserveApplied,
@@ -325,22 +330,22 @@ export function createJournalCallback(
           event.recoveryRequired,
         );
         if (event.status === "applied") {
-          const evidence = sourceEvidence.get(event.itemKey);
-          if (evidence) await batchJournal.recordSourceEvidence(event.batchId, event.itemKey, evidence);
+          const evidence = sourceEvidence.get(sourceKey);
+          if (evidence) await batchJournal.recordSourceEvidence(event.batchId, target, evidence);
         }
       }
       return;
     }
 
     if (event.status === "planned") {
-      await batchJournal.planCreatedItem(event.batchId, event.itemKey, {
+      await batchJournal.planCreatedItem(event.batchId, target, {
         kind: event.kind,
         operationId: event.identity,
       });
     } else if (event.status === "applied" || event.status === "failed") {
       await batchJournal.resolveCreatedItem(
         event.batchId,
-        event.itemKey,
+        target,
         event.identity,
         event.status,
         event.createdItemKey,
@@ -350,8 +355,8 @@ export function createJournalCallback(
         event.recoveryRequired,
       );
       if (event.status === "applied") {
-        const evidence = sourceEvidence.get(event.itemKey);
-        if (evidence) await batchJournal.recordSourceEvidence(event.batchId, event.itemKey, evidence);
+        const evidence = sourceEvidence.get(sourceKey);
+        if (evidence) await batchJournal.recordSourceEvidence(event.batchId, target, evidence);
       }
     }
   };
@@ -393,13 +398,14 @@ async function executeSelections(
     await batchJournal.startBatch(batchId, journalItems(selections, previews));
     const evidence = new Map(selections.flatMap((selection) => {
       const source = selectionSourceEvidence(selection);
-      return source ? [[selection.itemKey, source] as const] : [];
+      return source ? [[batchItemKey(selection), source] as const] : [];
     }));
+    const record = createJournalCallback(batchJournal, evidence);
     const result = await applyBatch(selections, {
       batchId,
       onOperationStatus: async (event) => {
-        await createJournalCallback(batchJournal, evidence)(event);
-        progress?.update({ completed: completedItems, total: selections.length, title: previews.find(p => p.itemKey === event.itemKey)?.title,
+        await record(event);
+        progress?.update({ completed: completedItems, total: selections.length, title: previews.find(p => sameBatchItem(p, event))?.title,
           stageId: event.kind === "attachment" ? "dlg-exec-stage-attachment" : event.kind === "note" ? "dlg-exec-stage-note" : "dlg-exec-stage-field" });
       },
       onItemComplete: (item, completed, total) => { completedItems = completed; progress?.update({ completed, total, title: item.title, stageId: "dlg-exec-stage-item-done" }); },
@@ -446,7 +452,7 @@ async function reviewWithRecovery(items: any[], initial: BatchItemPreview[], too
   while (true) {
     let refresh: { preview: BatchItemPreview; doiOnly: boolean } | undefined;
     const selections = await showBatchConfirmDialog(previews, toolkit, copy, {
-      onRefresh: (preview, doiOnly, current) => { refresh = { preview, doiOnly }; saved = current.filter(s => s.itemKey !== preview.itemKey); },
+      onRefresh: (preview, doiOnly, current) => { refresh = { preview, doiOnly }; saved = current.filter(s => !sameBatchItem(s, preview)); },
     }, { initialSelections: saved });
     if (!refresh) return { selections, previews };
     const request = refresh as { preview: BatchItemPreview; doiOnly: boolean };
@@ -465,7 +471,7 @@ async function reviewWithRecovery(items: any[], initial: BatchItemPreview[], too
         signal: progress.signal, onProgress: event => progress.update(event),
       });
       const updated = fetched[0];
-      if (updated) previews = previews.map(p => p.itemKey === request.preview.itemKey ? { ...updated, normalizedDOI: updated.normalizedDOI || normalizeItemDOI(item) } : p);
+      if (updated) previews = previews.map(p => sameBatchItem(p, request.preview) ? { ...updated, normalizedDOI: updated.normalizedDOI || normalizeItemDOI(item) } : p);
     } finally { progress.close(); }
   }
 }
@@ -567,7 +573,7 @@ export async function retryLastFailedBatch(win?: any, ztoolkit?: any, expectedBa
     const batchId = makeBatchId();
     const copy = await resolveDialogCopy(win);
     const retryableSelections = retryState.selections.filter((selection) => {
-      const item = retryState!.result.items.find((entry) => entry.itemKey === selection.itemKey);
+      const item = retryState!.result.items.find((entry) => sameBatchItem(entry, selection));
       return hasRetryableBatchOperations(item);
     });
     // 这里只读取条目身份用于日志；Translator 预检由 retryFailedBatch 独占执行一次。
@@ -592,7 +598,7 @@ export async function retryLastFailedBatch(win?: any, ztoolkit?: any, expectedBa
       await batchJournal.startBatch(batchId, retryJournalItems(resolvedSelections, items));
       const evidence = new Map(resolvedSelections.flatMap((selection) => {
         const source = selectionSourceEvidence(selection);
-        return source ? [[selection.itemKey, source] as const] : [];
+        return source ? [[batchItemKey(selection), source] as const] : [];
       }));
       journalCallback = createJournalCallback(batchJournal, evidence);
     };
@@ -605,7 +611,7 @@ export async function retryLastFailedBatch(win?: any, ztoolkit?: any, expectedBa
         review: async previews => {
           progress?.close();
           const selection = await showBatchConfirmDialog(previews, ztoolkit, copy, {}, { initialSelections: previews.filter(p => p.status === "ready").map(p => ({
-            itemID: p.itemID, itemKey: p.itemKey, fields: p.fields.filter(f => f.defaultChecked), creators: p.creators?.defaultChecked ? p.creators : undefined,
+            itemID: p.itemID, itemKey: p.itemKey, libraryID: p.libraryID, fields: p.fields.filter(f => f.defaultChecked), creators: p.creators?.defaultChecked ? p.creators : undefined,
             attachments: p.attachments, notes: p.notes, candidateDigest: p.candidateDigest,
           })) });
           return isPluginDialogScopeActive(dialogScope) ? selection : null;
@@ -651,7 +657,10 @@ export async function rollbackLatestBatch(win?: any, ztoolkit?: any) {
     const copy = await resolveDialogCopy(win);
     const batchJournal = getJournal();
     const snapshot = await batchJournal.getLatestUndoableBatch();
-    if (!snapshot) { alertUser(win, localized("最近没有可以撤销的更新。", "There is no recent update to undo.")); return null; }
+    if (!snapshot) {
+      alertUser(win, undoDisabledMessage((await batchJournal.getUndoState()).undoReason));
+      return null;
+    }
     const confirmed = confirmUndoForTests ? await confirmUndoForTests(snapshot) : await showUndoConfirmation(snapshot, ztoolkit, copy);
     if (!confirmed || !isPluginDialogScopeActive(dialogScope)) return null;
     progress = ztoolkit?.Dialog ? openExecutionDialog(ztoolkit, snapshot.items.length, copy, true) : null;
@@ -666,6 +675,10 @@ export async function rollbackLatestBatch(win?: any, ztoolkit?: any) {
     if (result && isPluginDialogScopeActive(dialogScope)) await presentResult(result, win, ztoolkit, copy, true);
     return result;
   } catch (error) {
+    if (error instanceof IncompleteBatchBlocksRollbackError) {
+      alertUser(win, undoDisabledMessage("incomplete"));
+      return null;
+    }
     Zotero.debug(`[zmta] 撤销失败：${error}`);
     alertUser(win, localized("撤销没完成，请查看更新记录核对已撤销的操作后再试。", "The undo did not finish. Check update history before trying again."));
     return null;

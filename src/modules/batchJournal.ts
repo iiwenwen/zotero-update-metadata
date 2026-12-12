@@ -1,3 +1,5 @@
+import { batchItemKey, sameBatchItem, type BatchItemRef } from "./update/contracts";
+import type { UndoReason } from "./batchTypes";
 import type {
   BatchInspectionBatch,
   BatchInspectionItem,
@@ -46,6 +48,27 @@ export interface PlanCreatedItemInput {
 interface JournalCreatedItemWithIdentity extends JournalCreatedItem {
   /** 批次内稳定操作标识；itemKey 在 applied 后会变成 Zotero 子条目 key。 */
   operationId?: string;
+}
+
+type JournalTarget = BatchItemRef | string;
+
+interface UndoDecision {
+  batch: BatchJournalRecord | null;
+  reason?: UndoReason;
+  blockers: string[];
+}
+
+function ambiguousItems(record: BatchJournalRecord): boolean {
+  const keys = new Set<string>();
+  const ids = new Set<number>();
+  for (const item of record.items) {
+    const key = record.identityVersion === 2 ? batchItemKey(item) : item.itemKey;
+    if (!item.itemKey || !Number.isSafeInteger(item.libraryID) || item.libraryID <= 0 ||
+        !Number.isSafeInteger(item.itemID) || item.itemID <= 0 || keys.has(key) || ids.has(item.itemID)) return true;
+    keys.add(key);
+    ids.add(item.itemID);
+  }
+  return false;
 }
 
 type FinalBatchStatus = "completed" | "partial" | "failed";
@@ -211,7 +234,7 @@ function isFieldChange(value: unknown): boolean {
     "before" in value &&
     "after" in value &&
     isOperationStatus(value.status) &&
-    isOptionalString(value.message) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.afterUnknown);
+    isOptionalString(value.message) && isOptionalBoolean(value.rollbackFailed) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.afterUnknown);
 }
 
 function isCreator(value: unknown): value is CandidateCreator {
@@ -228,7 +251,7 @@ function isCreatorsChange(value: unknown): value is JournalCreatorsChange {
     Array.isArray(value.before) && value.before.every(isCreator) &&
     Array.isArray(value.after) && value.after.every(isCreator) &&
     isOperationStatus(value.status) &&
-    isOptionalString(value.message) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.afterUnknown);
+    isOptionalString(value.message) && isOptionalBoolean(value.rollbackFailed) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.afterUnknown);
 }
 
 function isCreatedItem(value: unknown): boolean {
@@ -238,7 +261,7 @@ function isCreatedItem(value: unknown): boolean {
     isOperationStatus(value.status) &&
     isOptionalString(value.message) &&
     isOptionalString(value.operationId) &&
-    isOptionalString(value.fingerprint) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.identityUnknown);
+    isOptionalBoolean(value.rollbackFailed) && isOptionalString(value.fingerprint) && isOptionalBoolean(value.recoveryRequired) && isOptionalBoolean(value.identityUnknown);
 }
 
 function isJournalItem(value: unknown): boolean {
@@ -255,6 +278,7 @@ function isJournalItem(value: unknown): boolean {
 
 function isJournalRecord(value: unknown): value is BatchJournalRecord {
   return isRecord(value) &&
+    (value.identityVersion === undefined || value.identityVersion === 2) &&
     typeof value.batchId === "string" &&
     typeof value.createdAt === "string" &&
     isOptionalString(value.completedAt) &&
@@ -308,11 +332,13 @@ export class BatchJournal {
         throw new Error(`批次已存在：${batchId}`);
       }
       const record: BatchJournalRecord = {
+        identityVersion: 2,
         batchId,
         createdAt: this.now(),
         status: "running",
         items: items.map((item) => ({ ...item, fields: [], createdItems: [] })),
       };
+      if (ambiguousItems(record)) throw new Error("批次条目引用无效或重复");
       records.push(record);
       return clone(record);
     });
@@ -320,7 +346,7 @@ export class BatchJournal {
 
   async recordSourceEvidence(
     batchId: string,
-    itemKey: string,
+    itemKey: JournalTarget,
     evidence: SourceEvidence,
   ): Promise<void> {
     await this.mutate(async (records) => {
@@ -337,7 +363,7 @@ export class BatchJournal {
 
   async planField(
     batchId: string,
-    itemKey: string,
+    itemKey: JournalTarget,
     change: Omit<JournalFieldChange, "status" | "message">,
   ): Promise<void> {
     await this.mutate(async (records) => {
@@ -351,7 +377,7 @@ export class BatchJournal {
 
   async resolveField(
     batchId: string,
-    itemKey: string,
+    itemKey: JournalTarget,
     fieldName: string,
     status: OperationResolution,
     message?: string,
@@ -377,7 +403,7 @@ export class BatchJournal {
     }, true);
   }
 
-  async planCreatedItem(batchId: string, parentItemKey: string, input: PlanCreatedItemInput): Promise<void> {
+  async planCreatedItem(batchId: string, parentItemKey: JournalTarget, input: PlanCreatedItemInput): Promise<void> {
     await this.mutate(async (records) => {
       const item = this.getMutableItem(records, batchId, parentItemKey);
       if (item.createdItems.some((entry) =>
@@ -396,7 +422,7 @@ export class BatchJournal {
 
   async planCreators(
     batchId: string,
-    itemKey: string,
+    itemKey: JournalTarget,
     change: Pick<JournalCreatorsChange, "before" | "after">,
   ): Promise<void> {
     await this.mutate(async (records) => {
@@ -408,7 +434,7 @@ export class BatchJournal {
 
   async resolveCreators(
     batchId: string,
-    itemKey: string,
+    itemKey: JournalTarget,
     status: OperationResolution,
     message?: string,
     preserveApplied = false,
@@ -435,7 +461,7 @@ export class BatchJournal {
 
   async resolveCreatedItem(
     batchId: string,
-    parentItemKey: string,
+    parentItemKey: JournalTarget,
     operationId: string,
     status: OperationResolution,
     createdItemKey?: string,
@@ -550,24 +576,28 @@ export class BatchJournal {
     return deepFreeze(ordered.map(({ record }) => this.toInspectionBatch(record)));
   }
 
+  async getUndoState() {
+    await this.queue;
+    const records = parseRecords(this.pendingSerialized ?? await this.storage.read());
+    const decision = this.undoDecision(records);
+    return {
+      incompleteCount: records.filter(record => record.status === "running" || !record.completedAt).length,
+      hasInspectableBatches: records.length > 0,
+      hasUndoableBatch: Boolean(decision.batch),
+      undoBatchId: decision.batch?.batchId,
+      undoReason: decision.reason,
+    };
+  }
+
   async getLatestUndoableBatch(): Promise<BatchJournalRecord | null> {
-    const records = await this.readRecords();
-    const latest = this.latestTerminal(records);
-    this.assertNoNewerIncomplete(records, latest);
-    if (!latest || latest.status === "rolled-back" || latest.status === "rollback-partial") return null;
-    return this.hasAppliedOperations(latest) ? clone(latest) : null;
+    const batch = this.requireUndoTarget(await this.readRecords());
+    return batch ? clone(batch) : null;
   }
 
   async rollbackLatest(api: BatchRollbackAPI, options: { expectedBatchId?: string; onItemComplete?: (title: string, completed: number, total: number) => void } = {}): Promise<BatchRollbackResult | null> {
     return this.mutate(async (records, persist) => {
-      const record = this.latestTerminal(records);
-      this.assertNoNewerIncomplete(records, record);
-      if (
-        !record ||
-        record.status === "rolled-back" ||
-        record.status === "rollback-partial" ||
-        !this.hasAppliedOperations(record)
-      ) return null;
+      const record = this.requireUndoTarget(records);
+      if (!record) return null;
 
       if (options.expectedBatchId && record.batchId !== options.expectedBatchId) throw new Error("最近一次更新已经变化，请重新确认撤销范围");
 
@@ -582,17 +612,31 @@ export class BatchJournal {
       for (const journalItem of record.items) {
         const operations: BatchOperationResult[] = [];
         let item: any | null = null;
+        // 上次撤销可能在逐项持久化后中断。已记录的冲突不能重放，也不能从汇总中消失。
+        const previous = [
+          ...journalItem.fields.filter(field => field.rollbackFailed || field.status === "rollback-conflict" || field.status === "rolled-back")
+            .map(field => this.fieldResult(field)),
+          ...(journalItem.creators && (journalItem.creators.rollbackFailed || journalItem.creators.status === "rollback-conflict" || journalItem.creators.status === "rolled-back")
+            ? [this.creatorsResult(journalItem.creators)] : []),
+          ...journalItem.createdItems.filter(child => child.rollbackFailed || child.status === "rollback-conflict" || child.status === "rolled-back")
+            .map(child => this.createdItemResult(child)),
+        ];
+        operations.push(...previous);
+        result.conflicts += previous.filter(operation => operation.status === "rollback-conflict").length;
+        result.failed += previous.filter(operation => operation.status === "failed").length;
+        result.rolledBack += previous.filter(operation => operation.status === "rolled-back").length;
         // 未补偿的副作用不能自动重放，但也不能从“全部撤销”计数中消失。
         const manualRecovery = [
-          ...journalItem.fields.filter((field) => field.status !== "rolled-back" &&
+          ...journalItem.fields.filter((field) => !field.rollbackFailed && field.status !== "rolled-back" &&
             (field.afterUnknown || (field.recoveryRequired && field.status !== "applied"))).map((field) => this.fieldResult(field)),
-          ...(journalItem.creators && journalItem.creators.status !== "rolled-back" &&
+          ...(journalItem.creators && !journalItem.creators.rollbackFailed && journalItem.creators.status !== "rolled-back" &&
             (journalItem.creators.afterUnknown || (journalItem.creators.recoveryRequired && journalItem.creators.status !== "applied"))
             ? [this.creatorsResult(journalItem.creators)] : []),
-          ...journalItem.createdItems.filter((created) => created.recoveryRequired &&
+          ...journalItem.createdItems.filter((created) => !created.rollbackFailed && created.recoveryRequired &&
             created.status !== "applied" && created.status !== "rolled-back").map((created) => this.createdItemResult(created)),
         ];
         for (const operation of manualRecovery) {
+          if (operation.status === "rollback-conflict") continue;
           operations.push({ ...operation, status: "rollback-conflict", recoveryRequired: true,
             message: `${operation.message || "未完成安全补偿"}；仍需人工处理，未自动回退` });
           result.conflicts += 1;
@@ -603,6 +647,10 @@ export class BatchJournal {
         if (appliedFields.length > 0 || appliedCreators) {
           try {
             item = await api.getItem(journalItem.libraryID, journalItem.itemKey);
+            if (item && ((item.id !== undefined && item.id !== journalItem.itemID)
+              || (item.libraryID !== undefined && item.libraryID !== journalItem.libraryID)
+              || (item.key !== undefined && item.key !== journalItem.itemKey)
+              || item.deleted || item.isEditable?.() === false)) item = null;
           } catch (error) {
             for (const field of appliedFields) {
               this.markRollbackFailure(field, error, operations);
@@ -652,6 +700,7 @@ export class BatchJournal {
                 () => api.saveItem(item), field.before, field.after, sameValue,
               );
               field.status = outcome.status;
+              if (outcome.status === "failed") field.rollbackFailed = true;
               field.message = outcome.message;
               if (outcome.status === "rolled-back") delete field.recoveryRequired;
               operations.push(this.fieldResult(field));
@@ -685,6 +734,7 @@ export class BatchJournal {
                     () => api.saveItem(item), appliedCreators.before, appliedCreators.after, sameCreators,
                   );
                   appliedCreators.status = outcome.status;
+                  if (outcome.status === "failed") appliedCreators.rollbackFailed = true;
                   appliedCreators.message = outcome.message;
                   if (outcome.status === "rolled-back") delete appliedCreators.recoveryRequired;
                   operations.push(this.creatorsResult(appliedCreators));
@@ -718,6 +768,7 @@ export class BatchJournal {
           } catch (error) {
             const conflict = (error as { code?: unknown })?.code === "conflict";
             created.status = conflict ? "rollback-conflict" : "failed";
+            if (!conflict) created.rollbackFailed = true;
             created.message = errorMessage(error);
             operations.push(this.createdItemResult(created));
             if (conflict) result.conflicts += 1;
@@ -776,7 +827,7 @@ export class BatchJournal {
         }
       };
       const result = await action(records, persist);
-      await persist();
+      if (result !== null) await persist();
       return result;
     });
     this.queue = run.then(() => undefined, () => undefined);
@@ -786,15 +837,17 @@ export class BatchJournal {
   private getMutableBatch(records: BatchJournalRecord[], batchId: string): BatchJournalRecord {
     const record = records.find((entry) => entry.batchId === batchId);
     if (!record) throw new Error(`找不到批次：${batchId}`);
+    if (ambiguousItems(record)) throw new Error("条目归属不明确，只允许查看记录");
     return record;
   }
 
-  private getMutableItem(records: BatchJournalRecord[], batchId: string, itemKey: string): JournalItemRecord {
+  private getMutableItem(records: BatchJournalRecord[], batchId: string, target: JournalTarget): JournalItemRecord {
     const record = this.getMutableBatch(records, batchId);
     if (record.status !== "running") throw new Error(`批次已结束：${batchId}`);
-    const item = record.items.find((entry) => entry.itemKey === itemKey);
-    if (!item) throw new Error(`找不到批次条目：${itemKey}`);
-    return item;
+    const matches = record.items.filter(entry => typeof target === "string"
+      ? entry.itemKey === target : sameBatchItem(entry, target));
+    if (matches.length !== 1) throw new Error("无法唯一定位批次条目");
+    return matches[0];
   }
 
   private latestTerminal(records: BatchJournalRecord[]): BatchJournalRecord | null {
@@ -814,6 +867,7 @@ export class BatchJournal {
       createdAt: record.createdAt,
       ...(record.completedAt ? { completedAt: record.completedAt } : {}),
       status: record.status,
+      ...(ambiguousItems(record) ? { ambiguous: true } : {}),
       incomplete: record.status === "running" || !record.completedAt,
       items: record.items.map((item) => this.toInspectionItem(item)),
     };
@@ -866,6 +920,7 @@ export class BatchJournal {
     const source = item.sourceEvidence ? this.toInspectionSource(item.sourceEvidence) : undefined;
     return {
       itemID: item.itemID,
+      libraryID: item.libraryID,
       itemKey: item.itemKey,
       title: item.title,
       ...(source ? { source } : {}),
@@ -889,20 +944,25 @@ export class BatchJournal {
     };
   }
 
-  private assertNoNewerIncomplete(
-    records: BatchJournalRecord[],
-    latestTerminal: BatchJournalRecord | null,
-  ): void {
-    const terminalIndex = latestTerminal ? records.indexOf(latestTerminal) : -1;
-    const blockers = records.filter((record, index) => {
-      const incomplete = record.status === "running" || !record.completedAt;
-      if (!incomplete) return false;
-      if (!latestTerminal) return true;
-      return index > terminalIndex;
-    });
-    if (blockers.length > 0) {
-      throw new IncompleteBatchBlocksRollbackError(blockers.map((record) => record.batchId));
+  private undoDecision(records: BatchJournalRecord[]): UndoDecision {
+    const latest = this.latestTerminal(records);
+    const index = latest ? records.indexOf(latest) : -1;
+    const blockers = records.slice(index + 1)
+      .filter(record => record.status === "running" || !record.completedAt)
+      .map(record => record.batchId);
+    if (blockers.length) return { batch: null, reason: "incomplete", blockers };
+    if (latest && ambiguousItems(latest)) return { batch: null, reason: "ambiguous", blockers };
+    if (latest?.status === "rolled-back" || latest?.status === "rollback-partial") {
+      return { batch: null, reason: "already-undone", blockers };
     }
+    if (!latest || !this.hasAppliedOperations(latest)) return { batch: null, reason: "empty", blockers };
+    return { batch: latest, blockers };
+  }
+
+  private requireUndoTarget(records: BatchJournalRecord[]): BatchJournalRecord | null {
+    const decision = this.undoDecision(records);
+    if (decision.blockers.length) throw new IncompleteBatchBlocksRollbackError(decision.blockers);
+    return decision.batch;
   }
 
   private hasAppliedOperations(record: BatchJournalRecord): boolean {
@@ -919,6 +979,7 @@ export class BatchJournal {
     operations: BatchOperationResult[],
   ): void {
     field.status = "failed";
+    field.rollbackFailed = true;
     field.message = errorMessage(error);
     operations.push(this.fieldResult(field));
   }
@@ -933,6 +994,7 @@ export class BatchJournal {
     operations: BatchOperationResult[],
   ): void {
     creators.status = "failed";
+    creators.rollbackFailed = true;
     creators.message = errorMessage(error);
     operations.push(this.creatorsResult(creators));
   }
@@ -956,6 +1018,6 @@ export class BatchJournal {
         : hasFailure
           ? "failed"
           : "rolled-back";
-    return { itemID: item.itemID, itemKey: item.itemKey, title: item.title, status, operations };
+    return { itemID: item.itemID, itemKey: item.itemKey, libraryID: item.libraryID, title: item.title, status, operations };
   }
 }

@@ -8,10 +8,21 @@ export const UPDATE_OPERATION_KINDS = Object.freeze([
 export type ChangeOperationKind = typeof UPDATE_OPERATION_KINDS[number];
 export type JournalOperationKind = "field" | "creators" | "attachment" | "note";
 
-export interface MetadataItemRef {
-  readonly itemID: number;
-  readonly itemKey: string;
+export interface BatchItemRef {
   readonly libraryID: number;
+  readonly itemKey: string;
+  readonly itemID: number;
+}
+
+export function batchItemKey(ref: Pick<BatchItemRef, "libraryID" | "itemKey">): string {
+  return `${ref.libraryID}:${ref.itemKey}`;
+}
+
+export function sameBatchItem(a: BatchItemRef, b: BatchItemRef): boolean {
+  return a.itemID === b.itemID && a.itemKey === b.itemKey && a.libraryID === b.libraryID;
+}
+
+export interface MetadataItemRef extends BatchItemRef {
   readonly itemType: string;
   readonly title: string;
 }

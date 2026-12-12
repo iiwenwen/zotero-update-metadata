@@ -29,7 +29,7 @@ import type {
   SourceEvidence,
   ZoteroMutationPort,
 } from "./update/contracts";
-import { toJournalOperationKind } from "./update/contracts";
+import { batchItemKey, sameBatchItem, toJournalOperationKind } from "./update/contracts";
 import { assertLocalIdentityEvidence } from "./update/identityReview";
 import {
   candidateToBatchPreview,
@@ -66,6 +66,7 @@ declare const __testBuild__: boolean;
 declare const __mockAcquisition__: boolean;
 
 export interface BatchOperationEvent {
+  libraryID: number;
   batchId: string;
   itemID: number;
   itemKey: string;
@@ -421,6 +422,7 @@ async function preflightBatchWith(
       stage: "item-complete",
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       title: preview.title,
       status: preview.status,
       message: preview.message,
@@ -443,6 +445,7 @@ async function preflightBatchWith(
         stage: "item-start",
         itemID: snapshot.itemID,
         itemKey: snapshot.itemKey,
+        libraryID: snapshot.libraryID,
         title: snapshot.title,
       });
       let editable = true;
@@ -469,6 +472,7 @@ async function preflightBatchWith(
             stage: "route-start",
             itemID: snapshot.itemID,
             itemKey: snapshot.itemKey,
+            libraryID: snapshot.libraryID,
             title: snapshot.title,
             routeId: "url.web",
             attempt: 1,
@@ -497,6 +501,7 @@ async function preflightBatchWith(
               stage: "route-start",
               itemID: snapshot.itemID,
               itemKey: snapshot.itemKey,
+              libraryID: snapshot.libraryID,
               title: snapshot.title,
               routeId,
               attempt,
@@ -577,7 +582,8 @@ async function defaultGetItem(itemID: number): Promise<any> {
 }
 
 function validateSelectionItem(selection: BatchItemSelection, item: any, appliedFields: ReadonlyMap<string, unknown> = new Map(), appliedCreators?: readonly CandidateCreator[]): void {
-  if (!item || Number(item.id) !== selection.itemID || String(item.key || "") !== selection.itemKey) {
+  if (!item || Number(item.id) !== selection.itemID || String(item.key || "") !== selection.itemKey
+    || Number(item.libraryID) !== selection.libraryID) {
     throw new Error(localized("条目不存在或身份不匹配", "The item no longer exists or its identity has changed."));
   }
   if (!isBibliographicItem(item) || item.deleted || item.isFeedItem === true) throw new Error(localized("条目已不可用", "The item is no longer available."));
@@ -698,6 +704,7 @@ function legacyEvent(event: ChangeOperationEvent): BatchOperationEvent {
     batchId: event.planId,
     itemID: event.item.itemID,
     itemKey: event.item.itemKey,
+    libraryID: event.item.libraryID,
     kind: toJournalOperationKind(operation.kind),
     identity: field ? operation.field : operation.operationId,
     status: event.status,
@@ -722,6 +729,7 @@ function mapItemResult(
   return {
     itemID: itemResult.item.itemID,
     itemKey: itemResult.item.itemKey,
+    libraryID: itemResult.item.libraryID,
     title: itemResult.item.title,
     status: itemResult.status,
     operations: itemResult.operations.map((result) => {
@@ -766,14 +774,17 @@ export async function applyBatch(
     catch (error) { Zotero.debug(`[zmta] 进度显示失败：${error}`); }
   };
   for (const selection of executionSelections) {
+    selection.libraryID ??= selection.candidate?.item.libraryID;
     let item: any;
     try {
       item = await getItem(selection.itemID);
+      if (__testBuild__ && !selection.candidate) selection.libraryID ??= Number(item?.libraryID);
       validateSelectionItem(selection, item);
     } catch (error) {
       complete({
         itemID: selection.itemID,
         itemKey: selection.itemKey,
+        libraryID: selection.libraryID,
         title: selection.itemKey || String(selection.itemID),
         status: "failed",
         operations: [],
@@ -789,8 +800,8 @@ export async function applyBatch(
         batchId,
         [selection],
         new Date().toISOString(),
-        new Map([[selection.itemKey, ref]]),
-        evidence ? new Map([[selection.itemKey, evidence]]) : new Map(),
+        new Map([[batchItemKey(selection), ref]]),
+        evidence ? new Map([[batchItemKey(selection), evidence]]) : new Map(),
       );
       const executor = new ChangeExecutor(
         mutationPort(item, dependencies),
@@ -805,6 +816,7 @@ export async function applyBatch(
       complete({
         itemID: ref.itemID,
         itemKey: ref.itemKey,
+        libraryID: ref.libraryID,
         title: ref.title,
         status: "failed",
         operations: [],
@@ -867,6 +879,7 @@ function retrySelection(
   return {
     itemID: original.itemID,
     itemKey: original.itemKey,
+    libraryID: original.libraryID,
     fields: filteredFields,
     creators,
     attachments: filteredAttachments,
@@ -904,10 +917,10 @@ export function buildRetryReviewPreview(original: BatchItemSelection, preview: B
 function bindRetrySelections(previews: BatchItemPreview[], selected: BatchItemSelection[]): BatchItemSelection[] {
   const seen = new Set<string>();
   return selected.map(selection => {
-    const preview = previews.find(p => p.itemID === selection.itemID && p.itemKey === selection.itemKey && p.status === "ready");
-    if (!preview || seen.has(selection.itemKey) || preview.candidateDigest !== selection.candidateDigest
+    const preview = previews.find(p => sameBatchItem(p, selection) && p.status === "ready");
+    if (!preview || seen.has(batchItemKey(selection)) || preview.candidateDigest !== selection.candidateDigest
       || (preview.identityReview?.required && !selection.identityConfirmed)) throw new Error(localized("重试选择不属于本次审核", "The retry selection does not belong to this review."));
-    seen.add(selection.itemKey);
+    seen.add(batchItemKey(selection));
     const bind = <T>(available: T[], chosen: T[]): T[] => {
       const used = new Set<number>();
       return chosen.map(value => {
@@ -931,22 +944,26 @@ export async function retryFailedBatch(
   dependencies: BatchRetryDependencies = {},
 ): Promise<BatchRunResult> {
   const getItem = dependencies.getItem || defaultGetItem;
-  const previousByKey = new Map(previousResult.items.map((item) => [item.itemKey, item]));
-  const retryableOriginals = originalSelections.filter((selection) => {
-    const previous = previousByKey.get(selection.itemKey);
-    return hasRetryableBatchOperations(previous);
-  });
-  const items: any[] = [];
-  for (const selection of retryableOriginals) {
+  const items = [];
+  const retryableOriginals: BatchItemSelection[] = [];
+  const previousByKey = new Map<string, BatchItemResult>();
+  for (const selection of originalSelections) {
     if (dependencies.signal?.aborted) break;
+    const previous = previousResult.items.find(entry => sameBatchItem(entry, selection));
+    if (!previous || !hasRetryableBatchOperations(previous)) continue;
     try {
       const item = await getItem(selection.itemID);
-      if (item) items.push(item);
+      if (!item) continue;
+      const original = selection;
+      if (!sameBatchItem(original, itemRef(item))) continue;
+      items.push(item);
+      retryableOriginals.push(original);
+      previousByKey.set(batchItemKey(original), previous);
     } catch {
       // 无法读取的条目不会进入重新预检。
     }
   }
-  const originalsByKey = new Map(retryableOriginals.map((selection) => [selection.itemKey, selection]));
+  const originalsByKey = new Map(retryableOriginals.map(selection => [batchItemKey(selection), selection]));
   const preflightDependencies = {
     fetch: dependencies.fetch,
     provider: dependencies.provider,
@@ -957,7 +974,7 @@ export async function retryFailedBatch(
   const previews = dependencies.fetch || dependencies.provider
     ? await preflightBatch(items, preflightDependencies)
     : await preflightBatchWith(items, preflightDependencies, (resolver, request) => {
-      const original = originalsByKey.get(request.item.itemKey);
+      const original = originalsByKey.get(batchItemKey(request.item));
       return original?.routeId === "doi.search"
         ? resolver.resolveDOI(request)
         : resolver.resolve(request);
@@ -965,12 +982,12 @@ export async function retryFailedBatch(
   if (dependencies.signal?.aborted) {
     throw new BatchPreflightCancelledError(previews.length, items.length);
   }
-  const previewsByKey = new Map(previews.map((preview) => [preview.itemKey, preview]));
+  const previewsByKey = new Map(previews.map((preview) => [batchItemKey(preview), preview]));
   let retries: BatchItemSelection[] = [];
   if (dependencies.review) {
     const eligible = retryableOriginals.flatMap(original => {
-      const preview = previewsByKey.get(original.itemKey);
-      const previous = previousByKey.get(original.itemKey);
+      const preview = previewsByKey.get(batchItemKey(original));
+      const previous = previousByKey.get(batchItemKey(original));
       return preview && previous ? [buildRetryReviewPreview(original, preview, previous)] : [];
     });
     const reviewed = await dependencies.review(JSON.parse(JSON.stringify(eligible)));
@@ -979,8 +996,8 @@ export async function retryFailedBatch(
     if (!retries.length) throw new BatchPreflightCancelledError(previews.length, items.length);
   } else {
     for (const original of retryableOriginals) {
-      const previous = previousByKey.get(original.itemKey);
-      const preview = previewsByKey.get(original.itemKey);
+      const previous = previousByKey.get(batchItemKey(original));
+      const preview = previewsByKey.get(batchItemKey(original));
       if (!previous || !preview) continue;
       const selection = retrySelection(original, preview, previous);
       if (selection) retries.push(selection);

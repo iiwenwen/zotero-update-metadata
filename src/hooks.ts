@@ -2,7 +2,7 @@ import { PLUGIN_ID, PLUGIN_NAME } from "./config";
 // 生命周期 hooks（参考 template src/hooks.ts）
 // 注意：toolkit 6.0.0 不含菜单工具，菜单直接使用 Zotero 原生 MenuManager。
 import {
-  getBatchRuntimeCapabilities,
+  getBatchRuntimeCapabilities, undoDisabledMessage,
   initializeBatchRuntimeState,
   inspectBatchStatus,
   rollbackLatestBatch,
@@ -316,14 +316,10 @@ function buildTaskMenuEntries(mainWin: any): any[] {
           l10nID: "zmta-undo-batch-menu-label",
           onShowing: (_event: any, context: any = {}) => {
             const capabilities = getBatchRuntimeCapabilities();
-            setMenuEnabled(
-              context,
-              getWorkflowActivity() === "idle"
-                && capabilities.loaded
-                && !capabilities.journalError
-                && capabilities.incompleteCount === 0
-                && capabilities.hasUndoableBatch,
-            );
+            const idle = getWorkflowActivity() === "idle";
+            setMenuEnabled(context, idle && capabilities.loaded && capabilities.hasUndoableBatch);
+            if (idle && capabilities.undoReason) context.menuElem?.setAttribute?.("tooltiptext", undoDisabledMessage(capabilities.undoReason));
+            else context.menuElem?.removeAttribute?.("tooltiptext");
           },
           onCommand: (_event: any, context: any = {}) => { Zotero.debug("[zmta-ui] tools:undo command"); void rollbackLatestBatch(menuWindow(context, mainWin), addon.data.ztoolkit); },
         },

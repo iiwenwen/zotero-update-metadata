@@ -17,6 +17,46 @@ describe("UI功能对齐（真实调用链的离线边界）", function () {
   before(function () { api = Zotero.zmtaAddon.uiTestApi; if (!api) this.skip(); ({ copy } = loadDialogCopy()); });
   beforeEach(function () { Dialog.instances = []; });
 
+  it("跨库同 key 保留审核选择，重试只查原失败库，错误库的同名条目不查", async () => {
+    const inputs = [preview(), { ...preview(), libraryID: 2, itemID: 2 }];
+    const selections = api.collectBatchSelections(inputs, { getElementById: () => ({ checked: true }) });
+    expect(selections.map(s => s.libraryID)).to.deep.equal([1,2]);
+    const previous = { items: inputs.map((p, i) => ({ ...p, status: i ? "failed" : "applied", operations: [] })) };
+    const queried = [], reviewed = [];
+    for (const libraryID of [2, 1]) {
+      try {
+        await api.retryFailedBatch(selections, previous, {
+          getItem: async id => ({ id, key: "A", libraryID, itemType: "book", isRegularItem: () => true,
+            getField: field => field === "url" ? inputs[0].sourceURL : "" }),
+          resolver: { resolve: async ({ item }) => {
+            queried.push(item.libraryID);
+            return { candidate: null, attempts: [], terminalOutcome: "blocked", message: "blocked" };
+          } },
+          review: async ps => { reviewed.push(ps.map(p => p.libraryID)); return null; },
+        });
+      } catch (e) { expect(e.name).to.equal("BatchPreflightCancelledError"); }
+    }
+    expect(queried).to.deep.equal([2]);
+    expect(reviewed).to.deep.equal([[2], []]);
+  });
+
+  it("中断记录可核对并解释撤销禁用，不暴露重放入口", async () => {
+    const j = new api.BatchJournal(new api.MemoryBatchJournalStorage());
+    await j.startBatch("pending", [{ itemID: 1, libraryID: 1, itemKey: "A", title: "测试" }]);
+    api.resetBatchRuntimeForTests({ journal: j });
+    try {
+      await api.refreshBatchRuntimeCapabilities();
+      let enabled, hint;
+      api.buildToolsMenuEntries({})[0].menus[2].onShowing(null, {
+        setEnabled: value => { enabled = value; },
+        menuElem: { setAttribute: (key, value) => { if (key === "tooltiptext") hint = value; } },
+      });
+      expect(enabled).to.equal(false);
+      expect(hint).to.include("查看更新记录");
+      expect(text(statusLayout(await j.getHistoryBatches()))).to.include("定位原条目");
+    } finally { api.resetBatchRuntimeForTests(); }
+  });
+
   it("条目菜单只有条目操作，工具菜单提供记录、重试与撤销", function () {
     const context = api.buildBatchMenuEntries({})[0].menus;
     const tools = api.buildToolsMenuEntries({})[0].menus;
@@ -126,8 +166,8 @@ describe("UI功能对齐（真实调用链的离线边界）", function () {
   });
   it("重试再次确认取消不产生开始写入事件", async function () {
     const item = { id: 1, key: "A", libraryID: 1, itemType: "book", isRegularItem: () => true, getField: f => ({ title: "测试图书", url: "https://book.douban.com/subject/1/", publisher: "" })[f] || "", getCreatorsJSON: () => [] };
-    const selected = { itemID: 1, itemKey: "A", fields: preview().fields, attachments: [], notes: [] };
-    const previous = { items: [{ itemID: 1, itemKey: "A", status: "failed", operations: [{ kind: "field", identity: "publisher", status: "failed" }] }] };
+    const selected = { itemID: 1, itemKey: "A", libraryID: 1, fields: preview().fields, attachments: [], notes: [] };
+    const previous = { items: [{ itemID: 1, itemKey: "A", libraryID: 1, status: "failed", operations: [{ kind: "field", identity: "publisher", status: "failed" }] }] };
     let starts = 0, reviews = 0;
     const fields = Zotero.ItemFields, types = Zotero.ItemTypes;
     Zotero.ItemFields = { getID: field => field, isValidForType: () => true };
@@ -143,8 +183,8 @@ describe("UI功能对齐（真实调用链的离线边界）", function () {
   });
   it("重试审核不能通过修改预览加入原范围以外的字段", async function () {
     const item = { id: 1, key: "A", libraryID: 1, itemType: "book", isRegularItem: () => true, getField: f => ({ title: "测试图书", url: "https://book.douban.com/subject/1/", publisher: "" })[f] || "", getCreatorsJSON: () => [] };
-    const selected = { itemID: 1, itemKey: "A", fields: preview().fields, attachments: [], notes: [] };
-    const previous = { items: [{ itemID: 1, itemKey: "A", status: "failed", operations: [] }] };
+    const selected = { itemID: 1, itemKey: "A", libraryID: 1, fields: preview().fields, attachments: [], notes: [] };
+    const previous = { items: [{ itemID: 1, itemKey: "A", libraryID: 1, status: "failed", operations: [] }] };
     let starts = 0, error;
     const fields = Zotero.ItemFields, types = Zotero.ItemTypes;
     Zotero.ItemFields = { getID: f => f, isValidForType: () => true }; Zotero.ItemTypes = { getID: () => 1 };
@@ -172,7 +212,7 @@ describe("UI功能对齐（真实调用链的离线边界）", function () {
     let writes = 0;
     api.resetBatchRuntimeForTests({ journal: {
       getLatestUndoableBatch: async () => ({ batchId: "b", items: [] }),
-      getInspectableBatches: async () => [], rollbackLatest: async () => { writes++; },
+      getUndoState: async () => ({ hasUndoableBatch: false }), rollbackLatest: async () => { writes++; },
     }, confirmUndo: async () => false });
     try { expect(await api.rollbackLatestBatch({ alert() {} })).to.equal(null); expect(writes).to.equal(0); }
     finally { api.resetBatchRuntimeForTests(); }
