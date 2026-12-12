@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { ui } from "./test-suites.mjs";
 // 无宿主、无网络的UI／工作流回归入口：node scripts/test-ui.mjs。
 // 只生成.scaffold/ui-tests夹具；真实Zotero显示／写库仍由隔离宿主套件验证。
 import { build } from "esbuild";
@@ -52,6 +54,7 @@ const forbidden = () => { throw new Error("离线UI验证禁止宿主写入／�
 // 个别用例会临时注入假 Services（如 tm.dispatchToMainThread）验证主线程复查，用完即还原。
 globalThis.fetch = forbidden;
 globalThis.addon = fixture.addon;
+globalThis.readTestFtl = (locale, file) => readFileSync(path.join(root, "addon", "locale", locale, file), "utf8");
 globalThis.Zotero = {
   zmtaAddon: Object.assign(fixture.addon, { uiTestApi: fixture.uiTestApi }),
   debug() {}, alert() {}, getMainWindow: () => null,
@@ -62,10 +65,7 @@ globalThis.Zotero = {
 assert.equal(fixture.addon.api.buildToolsMenuEntries({})[0].menus[0].l10nID, "zmta-inspect-batches-menu-label");
 
 const mocha = new Mocha({ timeout: 5000 });
-for (const file of [
-  "batchConfirmDialog", "batchStatusDialog", "batchPreflightDialog", "batchRuntime",
-  "safeDefaults", "workflowActivity", "batchReadCancellation", "itemPane", "preferences", "hostProfile", "uiAlignment", "uiComponents", "dialogLifecycle", "dialogCopy",
-]) {
+for (const file of ui) {
   const filename = path.join(root, `test/${file}.spec.js`);
   mocha.suite.emit("pre-require", globalThis, filename, mocha);
   const module = { exports: {} };

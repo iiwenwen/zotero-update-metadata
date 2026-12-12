@@ -1,9 +1,5 @@
 // 测试侧 FTL 读取器：解析真实 addon/locale/*/dialogs.ftl，交给生产实现 staticDialogCopy。
 // 断言里写死的期望文案就是人工把关点：FTL 改错字，测试会失败。
-const { readFileSync } = require("node:fs");
-const path = require("node:path");
-
-const LOCALE_ROOT = path.join(__dirname, "..", "..", "addon", "locale");
 const DIALOG_LOCALES = ["zh-CN", "en-US"];
 
 /** 只支持本项目用到的子集：单行消息 + 缩进续行 + # 注释。 */
@@ -27,16 +23,19 @@ function parseFtl(source) {
 }
 
 function readDialogMessages(locale) {
-  return parseFtl(readFileSync(path.join(LOCALE_ROOT, locale, "dialogs.ftl"), "utf8"));
+  return readFtl(locale, "dialogs.ftl");
 }
 
 function readFtl(locale, file) {
-  return parseFtl(readFileSync(path.join(LOCALE_ROOT, locale, file), "utf8"));
+  if (globalThis.readTestFtl) return parseFtl(globalThis.readTestFtl(locale, file));
+  require("../hostProfile.cjs").assertDedicatedTestProfile(Zotero, Services, Ci);
+  const root = Zotero.Prefs.get("extensions.zmta.testProjectRoot", true);
+  return parseFtl(Zotero.File.getContents(PathUtils.join(root, "addon", "locale", locale, file)));
 }
 
 function loadDialogCopy(locale = "zh-CN") {
   const values = readDialogMessages(locale);
-  const copy = globalThis.addon.api.staticDialogCopy(values);
+  const copy = Zotero.zmtaAddon.api.staticDialogCopy(values);
   return { values, copy };
 }
 
@@ -58,7 +57,7 @@ function renderCopy(built, copy) {
     set textContent(value) { node.properties = { ...(node.properties || {}), textContent: value }; },
     setAttribute(name, value) { node.attributes = { ...(node.attributes || {}), [name]: value }; },
   });
-  globalThis.addon.api.fillCopy({ getElementById: (id) => { const node = index.get(id); return node ? elementFor(node) : null; } }, copy, built.fills);
+  Zotero.zmtaAddon.api.fillCopy({ getElementById: (id) => { const node = index.get(id); return node ? elementFor(node) : null; } }, copy, built.fills);
   return built.layout;
 }
 

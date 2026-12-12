@@ -167,6 +167,11 @@ dlg-result-done = Done
 
 ## Update history
 dlg-history-title = Update history
+dlg-history-batch-reviewed = Interrupted and reviewed
+dlg-history-review = Mark as reviewed and unblock undo
+dlg-history-review-confirm = Have you checked the original items, attachments and notes? This interruption will no longer block undoing an earlier update. Only the record will be marked. No changes will be applied or undone.
+dlg-history-review-failed = Could not mark this update as reviewed. Wait for any active task to finish, then reload and check the record again.
+dlg-history-reviewed-meta = Started: { $start } · Reviewed: { $end } · { $items } items · { $ops } changes
 dlg-history-batch-running = In progress
 dlg-history-batch-completed = Completed
 dlg-history-batch-partial = Partly completed

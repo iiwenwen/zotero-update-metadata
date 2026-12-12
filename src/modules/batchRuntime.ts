@@ -1,3 +1,4 @@
+import { ZoteroFileBatchJournalStorage, type BatchJournalFileHost } from "./batchJournalFiles";
 import { batchItemKey, sameBatchItem } from "./update/contracts";
 import type { UndoReason } from "./batchTypes";
 import { getPluginDialogScope, isPluginDialogScopeActive, restorePluginWindowFocus } from "./dialogLifecycle";
@@ -37,56 +38,10 @@ import { PLUGIN_NAME } from "../config";
 import { localized } from "../utils/locale";
 import { canRefreshReview } from "./reviewRecovery";
 
+export { ZoteroFileBatchJournalStorage, type BatchJournalFileHost };
+
 declare const Zotero: any;
 declare const __testBuild__: boolean;
-declare const PathUtils: any;
-declare const IOUtils: any;
-
-const JOURNAL_DIR = "zmta-update-metadata";
-const JOURNAL_FILE = "batch-journal.json";
-
-export interface BatchJournalFileHost {
-  dataDirectory: string;
-  join(...parts: string[]): string;
-  exists(path: string): Promise<boolean>;
-  read(path: string): Promise<string | Uint8Array>;
-  ensureDirectory(path: string): Promise<void>;
-  write(path: string, value: string): Promise<void>;
-}
-
-function defaultFileHost(): BatchJournalFileHost {
-  return {
-    dataDirectory: Zotero.DataDirectory.dir,
-    join: (...parts) => PathUtils.join(...parts),
-    exists: (path) => IOUtils.exists(path),
-    read: (path) => Zotero.File.getContentsAsync(path, "utf-8"),
-    ensureDirectory: (path) => Zotero.File.createDirectoryIfMissingAsync(path),
-    write: (path, value) => Zotero.File.putContentsAsync(path, value, "utf-8"),
-  };
-}
-
-export class ZoteroFileBatchJournalStorage implements BatchJournalStorage {
-  private readonly directory: string;
-  private readonly path: string;
-
-  constructor(private readonly host: BatchJournalFileHost = defaultFileHost()) {
-    this.directory = host.join(host.dataDirectory, JOURNAL_DIR);
-    this.path = host.join(this.directory, JOURNAL_FILE);
-  }
-
-  async read(): Promise<string | null> {
-    if (!await this.host.exists(this.path)) return null;
-    const value = await this.host.read(this.path);
-    if (typeof value === "string") return value;
-    if (value instanceof Uint8Array) return new TextDecoder("utf-8", { fatal: true }).decode(value);
-    throw new Error("批次日志读取结果不是 UTF-8 文本");
-  }
-
-  async write(value: string): Promise<void> {
-    await this.host.ensureDirectory(this.directory);
-    await this.host.write(this.path, value);
-  }
-}
 
 export interface RetryState {
   selections: BatchItemSelection[];
@@ -181,7 +136,10 @@ export async function inspectBatchStatus(win?: any, ztoolkit?: any, options: { b
     let error: string | undefined;
     try {
       const journal = getJournal();
-      batches = await (journal.getHistoryBatches ? journal.getHistoryBatches() : journal.getInspectableBatches());
+      batches = await (journal.getHistoryBatches ? journal.getHistoryBatches(() => {
+        error = localized("部分记录损坏或缺失。现有记录仅供查看。请从备份恢复日志后重新读取。",
+          "Some records are damaged or missing. History is read-only. Restore the journal from backup and reload.");
+      }) : journal.getInspectableBatches());
     } catch (cause) {
       batches = [];
       error = localized("无法读取更新记录。请重新读取。", "Update history could not be read. Reload the records.");
@@ -206,6 +164,18 @@ export async function inspectBatchStatus(win?: any, ztoolkit?: any, options: { b
       const copy = await resolveDialogCopy(win);
       await showBatchStatusDialog(batches, ztoolkit, copy, {
         onReloadRequest: () => { reload = true; },
+        onReview: error ? undefined : async batch => {
+          if (!isPluginDialogScopeActive(dialogScope)) return;
+          const release = tryAcquireWorkflowActivity("reviewing");
+          if (!release) throw new Error("工作流忙");
+          try {
+            await getJournal().acknowledgeInterrupted(batch);
+            await refreshBatchRuntimeCapabilities();
+            reload = true;
+          } finally {
+            release();
+          }
+        },
         onLocate: async (item) => {
           const current = await Zotero.Items.getAsync(item.itemID);
           if (!isPluginDialogScopeActive(dialogScope) || !win || win.closed || !current || current.libraryID !== item.libraryID || current.key !== item.itemKey || current.deleted) throw new Error(localized("原条目或窗口已不可用。更新记录仍可查看。", "The original item or window is unavailable. You can still view the update record."));

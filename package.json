@@ -11,7 +11,7 @@
     "build": "zotero-plugin build",
     "start": "zotero-plugin serve",
     "start:live": "ZMTA_LIVE_UPSTREAM=1 zotero-plugin serve",
-    "test": "zotero-plugin test",
+    "test": "npm run test:core && npm run test:ui && node scripts/prepare-host-tests.mjs && zotero-plugin test",
     "test:core": "node --test test/hostTestDataGuard.test.mjs && node scripts/test-core.mjs",
     "check": "npm run build && bash specs/check.sh src/",
     "release": "python3 scripts/release.py",

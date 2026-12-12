@@ -176,13 +176,13 @@ describe("显示机制", function () {
       }
     });
 
-    it("隔离宿主用真实 MenuManager 生成查看菜单，并由 command 打开只读窗口", async function () {
+    it("隔离宿主用真实 MenuManager 生成查看菜单，并由 command 打开核对窗口", async function () {
       this.timeout(10000);
       require("./hostProfile.cjs").assertDedicatedTestProfile(Zotero, Services, Ci);
 
       const mainWin = Zotero.getMainWindow();
-      const popup = mainWin.document.createXULElement("menupopup");
-      mainWin.document.documentElement.appendChild(popup);
+      const popup = mainWin.document.getElementById("menu_ToolsPopup");
+      let submenu;
       addon.api.resetBatchRuntimeForTests({
         storage: new addon.api.MemoryBatchJournalStorage(JSON.stringify([{
           batchId: "inspect-real-menu",
@@ -195,14 +195,11 @@ describe("显示机制", function () {
       let dialogWindow = null;
       try {
         await addon.api.refreshBatchRuntimeCapabilities();
-        const popupEvent = new mainWin.Event("popupshowing", { bubbles: false });
-        Zotero.MenuManager.updateMenuPopup(popup, "main/menubar/tools", {
-          event: popupEvent,
-          getContext: () => ({ items: [], tabType: "library", tabID: "zotero-pane" }),
-        });
-        await Zotero.Promise.delay(0);
-
-        const inspect = popup.querySelector('[data-l10n-id="zmta-inspect-batches-menu-label"]');
+        popup.dispatchEvent(new mainWin.Event("popupshowing", { bubbles: true }));
+        submenu = popup.querySelector('[data-l10n-id="zmta-douban-metadata-menu-label"] menupopup');
+        expect(submenu, "工具菜单应包含元数据更新子菜单").not.to.equal(null);
+        submenu.dispatchEvent(new mainWin.Event("popupshowing", { bubbles: true }));
+        const inspect = submenu.querySelector('[data-l10n-id="zmta-inspect-batches-menu-label"]');
         expect(inspect).not.to.equal(null);
         expect(inspect.disabled).to.equal(false);
 
@@ -222,13 +219,15 @@ describe("显示机制", function () {
         expect(dialogWindow.document.body?.textContent || dialogWindow.document.documentElement.textContent)
           .to.include("最近一次更新");
         expect(dialogWindow.document.querySelector(".zmta-technical-details")).to.equal(null);
+        expect(dialogWindow.document.getElementById("zmta-history-review-0").textContent).to.include("解除阻塞");
       } finally {
         if (dialogWindow && !dialogWindow.closed) {
           const close = dialogWindow.document.getElementById("zmta-batch-status-close");
           if (close) close.click();
           else dialogWindow.close();
         }
-        popup.remove();
+        submenu?.dispatchEvent(new mainWin.Event("popuphidden", { bubbles: true }));
+        popup.dispatchEvent(new mainWin.Event("popuphidden", { bubbles: true }));
         addon.api.resetBatchRuntimeForTests();
       }
     });
@@ -242,8 +241,8 @@ describe("显示机制", function () {
     it("弹窗配置含版本（getDialogOptions 或标题）", function () {
       // 批量审核弹窗配置存在，版本号由构建注入并显示在窗口标题中。
       const opt = addon.api.getBatchDialogOptions();
-      expect(opt.width).to.equal(1040);
-      expect(opt.height).to.equal(700);
+      expect(opt.width).to.equal(1080);
+      expect(opt.height).to.equal(760);
       expect(opt.noDialogMode).to.equal(true);
     });
     it("构建产物含版本标记（__buildVersion__ 注入）", function () {
