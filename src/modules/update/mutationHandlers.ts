@@ -140,7 +140,7 @@ export class FieldMutationHandler<TItem, TCreatedItem> {
       try {
         current = this.port.getField(context.item, operation.field);
       } catch (error) {
-        const message = localized(`无法重新读取字段：${errorMessage(error)}`, `Could not reread the field: ${errorMessage(error)}`);
+        const message = failureMessage("无法重新读取字段，已跳过。", "The field could not be read again and was skipped.", error);
         byOperationId.set(operation.operationId, result(operation, "failed", message));
         await emitFailureBestEffort(context, operation, message);
         continue;
@@ -281,7 +281,7 @@ export class CreatorMutationHandler<TItem, TCreatedItem> {
       context.beforeWrite?.();
       current = this.port.getCreators(context.item);
     } catch (error) {
-      const message = localized(`无法重新读取作者与贡献者名单：${errorMessage(error)}`, `Could not reread the authors and contributors: ${errorMessage(error)}`);
+      const message = failureMessage("无法重新读取作者与贡献者名单，已跳过。", "The authors and contributors could not be read again and were skipped.", error);
       await emitFailureBestEffort(context, operation, message);
       return result(operation, "failed", message);
     }
@@ -435,5 +435,5 @@ export class NoteMutationHandler<TItem, TCreatedItem>
 export function invalidOperationMessage(error: unknown): string {
   return error instanceof ChangeExecutionError
     ? error.message
-    : localized(`执行失败：${errorMessage(error)}`, `The operation failed: ${errorMessage(error)}`);
+    : failureMessage("操作未完成，请核对更新记录。", "The operation did not finish. Check update history.", error);
 }

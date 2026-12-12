@@ -26,7 +26,7 @@ import {
   type EvidenceWebTranslator,
   type WebTranslationResult,
 } from "./webTranslator";
-import { comparableText, createLocalIdentityEvidence, creatorNames, identityYear as year } from "../update/identityReview";
+import { isbnConflict, isbnValues, localIdentifiers, publicationField, comparableText, createLocalIdentityEvidence, creatorNames, identityYear as year } from "../update/identityReview";
 
 declare const Zotero: any;
 
@@ -98,13 +98,6 @@ function hasVersionAmbiguity(local: Readonly<Record<string, unknown>>, incoming:
   });
 }
 
-export function isbnValues(value: unknown): readonly string[] {
-  return [...new Set(String(value ?? "")
-    .split(/[\s,;]+/)
-    .map((entry) => entry.replace(/[^0-9Xx]/g, "").toUpperCase())
-    .filter((entry) => entry.length === 10 || entry.length === 13))];
-}
-
 function overlaps(left: readonly string[], right: readonly string[]): boolean {
   const values = new Set(left);
   return right.some((entry) => values.has(entry));
@@ -138,8 +131,8 @@ function identityReviewForURL(
   const incomingYear = year(incoming.date);
   if (localYear && incomingYear && localYear === incomingYear) matchedFields.push("year");
 
-  const localPublisher = comparableText(request.item.fields.publisher ?? request.item.fields.publicationTitle);
-  const incomingPublisher = comparableText(incoming.publisher ?? incoming.publicationTitle);
+  const localPublisher = comparableText(request.item.fields[publicationField(request.item.fields)]);
+  const incomingPublisher = comparableText(incoming[publicationField(incoming)]);
   if (localPublisher && incomingPublisher && localPublisher === incomingPublisher) matchedFields.push("publisher");
 
   const incomingURL = validWebURL(incoming.url);
@@ -385,7 +378,7 @@ export class URLWebRoute implements ResolutionRoute {
         errorCode: "identity-evidence-missing",
       });
     }
-    if (localDOI && returnedDOI !== localDOI) {
+    if ((localDOI && returnedDOI !== localDOI) || isbnConflict(request.item.fields.ISBN, translated.item.ISBN)) {
       return failure(request, fetchedAt, "identifier-conflict", false, {
         ...evidenceOptions,
         errorCode: "identifier-conflict",
@@ -461,9 +454,7 @@ export class URLWebRoute implements ResolutionRoute {
       attachments: attachments(translated.item),
       notes: notes(translated.item),
       ...(identity.review ? { identityReview: identity.review } : {}),
-      ...(identity.verifiedISBNs.length > 0
-        ? { localIdentifiers: isbnValues(request.item.fields.ISBN).map((value) => ({ type: "isbn", value })) }
-        : {}),
+      ...localIdentifiers(request.item.fields),
     };
     return {
       candidate,

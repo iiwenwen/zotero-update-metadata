@@ -117,6 +117,7 @@ export interface CandidateEnvelope {
   /** 强标识不足但组合证据达到最低门槛时，必须在字段审核前单独确认身份。 */
   readonly identityReview?: CandidateIdentityReview;
   /** 本次身份门实际依赖的本地标识符快照，只用于审核后复核。 */
+  readonly originalDOI?: string;
   readonly localIdentifiers?: readonly SourceIdentifier[];
 }
 

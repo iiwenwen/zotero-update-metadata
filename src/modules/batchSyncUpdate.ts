@@ -17,7 +17,7 @@ import {
 } from "./batchTypes";
 import { createDoubanProvider, extractDoubanSubject } from "./providers/doubanProvider";
 import { createDOISearchRoute } from "./providers/doiSearchRoute";
-import { createURLWebRoute, isbnValues } from "./providers/urlWebRoute";
+import { createURLWebRoute } from "./providers/urlWebRoute";
 import { createMockMetadataResolver } from "./providers/mockMetadataResolver";
 import { ChangeExecutor } from "./update/changeExecutor";
 import type {
@@ -30,7 +30,7 @@ import type {
   ZoteroMutationPort,
 } from "./update/contracts";
 import { batchItemKey, sameBatchItem, toJournalOperationKind } from "./update/contracts";
-import { assertLocalIdentityEvidence } from "./update/identityReview";
+import { assertLocalIdentityEvidence, doiSnapshot, isbnValues } from "./update/identityReview";
 import {
   candidateToBatchPreview,
   selectionSourceEvidence,
@@ -581,18 +581,26 @@ async function defaultGetItem(itemID: number): Promise<any> {
   return Zotero.Items.getAsync(itemID);
 }
 
+class SelectionError extends Error {}
+
+function applyFailure(error: unknown): string {
+  if (error instanceof SelectionError) return error.message;
+  Zotero.debug(`[zmta] 写入失败：${errorMessage(error)}`);
+  return localized("未能完成更新。请查看更新记录并核对条目。", "The update did not finish. Check update history and the item.");
+}
+
 function validateSelectionItem(selection: BatchItemSelection, item: any, appliedFields: ReadonlyMap<string, unknown> = new Map(), appliedCreators?: readonly CandidateCreator[]): void {
   if (!item || Number(item.id) !== selection.itemID || String(item.key || "") !== selection.itemKey
     || Number(item.libraryID) !== selection.libraryID) {
-    throw new Error(localized("条目不存在或身份不匹配", "The item no longer exists or its identity has changed."));
+    throw new SelectionError(localized("条目不存在或身份不匹配", "The item no longer exists or its identity has changed."));
   }
-  if (!isBibliographicItem(item) || item.deleted || item.isFeedItem === true) throw new Error(localized("条目已不可用", "The item is no longer available."));
+  if (!isBibliographicItem(item) || item.deleted || item.isFeedItem === true) throw new SelectionError(localized("条目已不可用", "The item is no longer available."));
   if (typeof item.isEditable === "function" && item.isEditable() !== true) {
-    throw new Error(localized("条目已变为只读，未写入", "The item is now read-only. Nothing was saved."));
+    throw new SelectionError(localized("条目已变为只读，未写入", "The item is now read-only. Nothing was saved."));
   }
   if (selection.candidate) {
     if (selection.candidate.identityReview?.required && !selection.identityConfirmed) {
-      throw new Error(localized("候选身份尚未由用户确认，未写入", "The source identity has not been confirmed. Nothing was saved."));
+      throw new SelectionError(localized("候选身份尚未由用户确认，未写入", "The source identity has not been confirmed. Nothing was saved."));
     }
     if (selection.candidate.identityReview?.required) {
       assertLocalIdentityEvidence(selection.candidate.identityReview, snapshotProviderItem(item).fields, appliedFields, appliedCreators);
@@ -603,60 +611,56 @@ function validateSelectionItem(selection: BatchItemSelection, item: any, applied
       || selection.candidate.item.itemKey !== selection.itemKey
       || selection.candidate.item.libraryID !== Number(item.libraryID)
     ) {
-      throw new Error(localized("候选与当前条目身份不匹配", "The source does not match the current item."));
+      throw new SelectionError(localized("候选与当前条目身份不匹配", "The source does not match the current item."));
     }
     if (
       selection.candidate.itemType !== currentType
       || selection.candidate.item.itemType !== currentType
     ) {
-      throw new Error(localized("审核后条目类型已变化，未写入", "The item type changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后条目类型已变化，未写入", "The item type changed after review. Nothing was saved."));
     }
     const candidateRoute = selection.candidate.evidence.routeId;
     if (selection.routeId && candidateRoute !== selection.routeId) {
-      throw new Error(localized("候选路线与审核时不一致，未写入", "The source route has changed since review. Nothing was saved."));
+      throw new SelectionError(localized("候选路线与审核时不一致，未写入", "The source route has changed since review. Nothing was saved."));
     }
     const digest = createCandidateDigest(selection.candidate);
     if (selection.candidateDigest && digest !== selection.candidateDigest) {
-      throw new Error(localized("候选内容与审核时不一致，未写入", "The source content has changed since review. Nothing was saved."));
+      throw new SelectionError(localized("候选内容与审核时不一致，未写入", "The source content has changed since review. Nothing was saved."));
     }
     const evidenceDOI = normalizeDOI(selection.candidate.evidence.identifiers
       .find((entry) => entry.type.toLowerCase() === "doi")?.value);
-    const expectedDOI = appliedFields.has("DOI")
-      ? normalizeDOI(appliedFields.get("DOI"))
-      : selection.normalizedDOI || evidenceDOI;
-    const expectedISBNs = selection.candidate.evidence.identifiers
-      .filter((entry) => entry.type.toLowerCase() === "isbn")
-      .flatMap((entry) => isbnValues(entry.value));
-    if (expectedISBNs.length > 0) {
-      const currentISBNs = isbnValues(item.getField?.("ISBN"));
-      const localISBNs = appliedFields.has("ISBN") ? isbnValues(appliedFields.get("ISBN")) : selection.candidate.localIdentifiers
-        ?.filter((entry) => entry.type.toLowerCase() === "isbn")
-        .flatMap((entry) => isbnValues(entry.value));
-      if (!currentISBNs.some((value) => expectedISBNs.includes(value))
-        || (localISBNs && JSON.stringify([...localISBNs].sort()) !== JSON.stringify([...currentISBNs].sort()))) {
-        throw new Error(localized("审核后 ISBN 已变化或来源 ISBN 不一致，未写入", "The ISBN changed after review or does not match the source. Nothing was saved."));
-      }
+    const candidate = selection.candidate;
+    const originalDOI = candidate.originalDOI ?? selection.normalizedDOI ?? evidenceDOI;
+    const expectedDOI = appliedFields.has("DOI") ? doiSnapshot(appliedFields.get("DOI")) : originalDOI;
+    if (expectedDOI != null && (doiSnapshot(item.getField?.("DOI")) !== expectedDOI
+      || (expectedDOI && evidenceDOI && expectedDOI !== evidenceDOI))) {
+      throw new SelectionError(localized("审核后 DOI 已变化或来源 DOI 不一致，未写入", "The DOI changed after review or does not match the source. Nothing was saved."));
     }
-    if (expectedDOI) {
-      const currentDOI = normalizeDOI(item.getField?.("DOI"));
-      if (currentDOI !== expectedDOI || (evidenceDOI && evidenceDOI !== expectedDOI)) {
-        throw new Error(localized("审核后 DOI 已变化或来源 DOI 不一致，未写入", "The DOI changed after review or does not match the source. Nothing was saved."));
+    const sourceISBNs = candidate.evidence.identifiers
+      .filter(entry => entry.type.toLowerCase() === "isbn").flatMap(entry => isbnValues(entry.value));
+    const originalISBNs = appliedFields.has("ISBN") ? isbnValues(appliedFields.get("ISBN")) :
+      candidate.localIdentifiers?.filter(entry => entry.type.toLowerCase() === "isbn").flatMap(entry => isbnValues(entry.value)).sort();
+    if (sourceISBNs.length || originalISBNs) {
+      const current = isbnValues(item.getField?.("ISBN"));
+      if ((sourceISBNs.length && !current.some(value => sourceISBNs.includes(value)))
+        || (originalISBNs && JSON.stringify(originalISBNs) !== JSON.stringify(current))) {
+        throw new SelectionError(localized("审核后 ISBN 已变化或来源 ISBN 不一致，未写入", "The ISBN changed after review or does not match the source. Nothing was saved."));
       }
     }
   }
   const currentURL = getItemURL(item);
   if (!selection.candidate || selection.candidate.providerId === "douban") {
     const expectedURL = appliedFields.has("url") ? String(appliedFields.get("url")) : selection.candidate?.evidence.sourceURL;
-    if (!currentURL || !extractDoubanSubject(currentURL)) throw new Error(localized("条目不再具有豆瓣图书 URL", "The item no longer has a Douban Books URL."));
+    if (!currentURL || !extractDoubanSubject(currentURL)) throw new SelectionError(localized("条目不再具有豆瓣图书 URL", "The item no longer has a Douban Books URL."));
     if (expectedURL && !isSameDoubanBook(expectedURL, currentURL)) {
-      throw new Error(localized("审核后豆瓣图书编号已变化，未写入", "The Douban book identifier changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后豆瓣图书编号已变化，未写入", "The Douban book identifier changed after review. Nothing was saved."));
     }
   } else if (selection.candidate.evidence.routeId === "url.web") {
     if (
       !currentURL
       || normalizeHTTPURL(currentURL) !== normalizeHTTPURL(appliedFields.has("url") ? appliedFields.get("url") : selection.candidate.evidence.sourceURL)
     ) {
-      throw new Error(localized("审核后来源 URL 已变化，未写入", "The source URL changed after review. Nothing was saved."));
+      throw new SelectionError(localized("审核后来源 URL 已变化，未写入", "The source URL changed after review. Nothing was saved."));
     }
   }
 }
@@ -788,7 +792,7 @@ export async function applyBatch(
         title: selection.itemKey || String(selection.itemID),
         status: "failed",
         operations: [],
-        message: errorMessage(error),
+        message: applyFailure(error),
       });
       continue;
     }
@@ -820,7 +824,7 @@ export async function applyBatch(
         title: ref.title,
         status: "failed",
         operations: [],
-        message: errorMessage(error),
+        message: applyFailure(error),
       });
     }
   }

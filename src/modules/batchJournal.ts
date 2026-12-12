@@ -1,3 +1,4 @@
+import { localized } from "../utils/locale";
 import { batchItemKey, sameBatchItem, type BatchItemRef } from "./update/contracts";
 import type { UndoReason } from "./batchTypes";
 import type {
@@ -115,8 +116,28 @@ function deepFreeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function rollbackFailure(error: unknown): string {
+  Zotero.debug(`[zmta] 撤销失败：${error}`);
+  return localized("撤销未完成。请核对当前内容。", "Undo did not finish. Check the current values.");
+}
+
+function evidenceAddress(value: string): string {
+  if (!/^https?:/i.test(value.trim())) return value;
+  try {
+    const address = new URL(value);
+    return address.origin + address.pathname;
+  } catch {
+    return PRIVATE_URL_VALUE;
+  }
+}
+
+function journalEvidence(evidence: SourceEvidence): SourceEvidence {
+  return {
+    ...evidence,
+    sourceURL: evidenceAddress(evidence.sourceURL),
+    ...(evidence.sourceId ? { sourceId: evidenceAddress(evidence.sourceId) } : {}),
+    identifiers: evidence.identifiers.map(id => ({ ...id, value: evidenceAddress(id.value) })),
+  };
 }
 
 function sameValue(left: any, right: any): boolean {
@@ -158,19 +179,19 @@ async function rollbackSavedValue<T>(
     await saving;
     if (captureError) throw captureError;
     if (!captured || !same(read(), owned!)) {
-      return { status: "rollback-conflict", message: "回退保存等待期间内容已变化，保留当前值" };
+      return { status: "rollback-conflict", message: localized("回退保存等待期间内容已变化，保留当前值", "The value changed during undo and was kept.") };
     }
     return { status: "rolled-back" };
   } catch (error) {
-    const message = `回退保存失败：${errorMessage(error)}`;
+    const message = rollbackFailure(error);
     if (written) {
       try {
         if (!captured || !same(read(), owned!)) {
-          return { status: "rollback-conflict", message: `${message}；内容已变化或无法确认归属，保留当前值` };
+          return { status: "rollback-conflict", message: localized("撤销未完成。内容已变化，已保留当前值。", "Undo did not finish. The changed value was kept.") };
         }
         set(after);
       } catch (cleanupError) {
-        return { status: "failed", message: `${message}；内存恢复失败：${errorMessage(cleanupError)}` };
+        return { status: "failed", message: rollbackFailure(cleanupError) };
       }
     }
     return { status: "failed", message };
@@ -289,7 +310,8 @@ function isJournalRecord(value: unknown): value is BatchJournalRecord {
 }
 
 function parseRecords(raw: string | null): BatchJournalRecord[] {
-  if (!raw) return [];
+  if (raw === null) return [];
+  if (!raw.trim()) throw new Error("批次日志文件为空，已停止写入");
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed) || !parsed.every(isJournalRecord)) {
     throw new Error("批次日志格式无效");
@@ -351,13 +373,14 @@ export class BatchJournal {
   ): Promise<void> {
     await this.mutate(async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
+      const sanitized = journalEvidence(evidence);
       if (item.sourceEvidence) {
-        if (JSON.stringify(item.sourceEvidence) !== JSON.stringify(evidence)) {
+        if (JSON.stringify(item.sourceEvidence) !== JSON.stringify(sanitized)) {
           throw new Error(`条目来源证据已存在且不一致：${itemKey}`);
         }
-        return;
+        return null;
       }
-      item.sourceEvidence = clone(evidence);
+      item.sourceEvidence = clone(sanitized);
     }, true);
   }
 
@@ -573,7 +596,7 @@ export class BatchJournal {
       return (b.record.completedOrder || 0) - (a.record.completedOrder || 0)
         || String(b.record.completedAt).localeCompare(String(a.record.completedAt)) || b.index - a.index;
     });
-    return deepFreeze(ordered.map(({ record }) => this.toInspectionBatch(record)));
+    return deepFreeze(ordered.map(({ record }) => this.toInspectionBatch(record, true)));
   }
 
   async getUndoState() {
@@ -621,7 +644,8 @@ export class BatchJournal {
           ...journalItem.createdItems.filter(child => child.rollbackFailed || child.status === "rollback-conflict" || child.status === "rolled-back")
             .map(child => this.createdItemResult(child)),
         ];
-        operations.push(...previous);
+        operations.push(...previous.map(op => !record.identityVersion && op.message
+          ? { ...op, message: localized("旧记录中的操作需要人工核对。", "Check this earlier operation manually.") } : op));
         result.conflicts += previous.filter(operation => operation.status === "rollback-conflict").length;
         result.failed += previous.filter(operation => operation.status === "failed").length;
         result.rolledBack += previous.filter(operation => operation.status === "rolled-back").length;
@@ -638,7 +662,7 @@ export class BatchJournal {
         for (const operation of manualRecovery) {
           if (operation.status === "rollback-conflict") continue;
           operations.push({ ...operation, status: "rollback-conflict", recoveryRequired: true,
-            message: `${operation.message || "未完成安全补偿"}；仍需人工处理，未自动回退` });
+            message: localized("仍需人工处理，未自动回退。", "Manual review is required. This change was not undone.") });
           result.conflicts += 1;
         }
         const appliedFields = journalItem.fields.filter((field) => field.status === "applied" && !field.afterUnknown);
@@ -687,7 +711,7 @@ export class BatchJournal {
 
               if (!sameValue(current, field.after)) {
                 field.status = "rollback-conflict";
-                field.message = "当前值已变化，未覆盖";
+                field.message = localized("当前值已变化，未覆盖", "The value changed and was kept.");
                 operations.push(this.fieldResult(field));
                 result.conflicts += 1;
                 await persist();
@@ -724,7 +748,7 @@ export class BatchJournal {
               if (appliedCreators.status === "applied") {
                 if (!sameCreators(current, appliedCreators.after)) {
                   appliedCreators.status = "rollback-conflict";
-                  appliedCreators.message = "当前 Creator 列表已变化，未覆盖";
+                  appliedCreators.message = localized("作者与贡献者名单已变化，未覆盖", "The authors and contributors changed and were kept.");
                   operations.push(this.creatorsResult(appliedCreators));
                   result.conflicts += 1;
                 } else {
@@ -753,7 +777,7 @@ export class BatchJournal {
             const child = await api.getItem(journalItem.libraryID, created.itemKey);
             if (!created.fingerprint || !child || api.getCreatedItemFingerprint?.(child) !== created.fingerprint) {
               created.status = "rollback-conflict";
-              created.message = "新增子项已变化或缺少创建状态，保留未回收";
+              created.message = localized("新增内容已变化或无法确认归属，已保留。", "The new item was kept because it changed or could not be verified.");
               operations.push(this.createdItemResult(created));
               result.conflicts += 1;
               await persist();
@@ -769,7 +793,7 @@ export class BatchJournal {
             const conflict = (error as { code?: unknown })?.code === "conflict";
             created.status = conflict ? "rollback-conflict" : "failed";
             if (!conflict) created.rollbackFailed = true;
-            created.message = errorMessage(error);
+            created.message = conflict ? localized("新增内容已变化，已保留。", "The changed item was kept.") : rollbackFailure(error);
             operations.push(this.createdItemResult(created));
             if (conflict) result.conflicts += 1;
             else result.failed += 1;
@@ -861,7 +885,7 @@ export class BatchJournal {
     });
   }
 
-  private toInspectionBatch(record: BatchJournalRecord): BatchInspectionBatch {
+  private toInspectionBatch(record: BatchJournalRecord, history = false): BatchInspectionBatch {
     return {
       batchId: record.batchId,
       createdAt: record.createdAt,
@@ -869,11 +893,13 @@ export class BatchJournal {
       status: record.status,
       ...(ambiguousItems(record) ? { ambiguous: true } : {}),
       incomplete: record.status === "running" || !record.completedAt,
-      items: record.items.map((item) => this.toInspectionItem(item)),
+      items: record.items.map((item) => this.toInspectionItem(item, history && !record.identityVersion)),
     };
   }
 
-  private toInspectionItem(item: JournalItemRecord): BatchInspectionItem {
+  private toInspectionItem(item: JournalItemRecord, legacy: boolean): BatchInspectionItem {
+    const safeMessage = (message?: string) => legacy && message
+      ? localized("旧记录的详细信息已隐藏，请核对原条目。", "Details from this older record are hidden. Check the original item.") : message;
     const operations: BatchInspectionOperation[] = [
       ...item.fields.map((field) => ({
         operationId: `field:${field.field}`,
@@ -882,10 +908,10 @@ export class BatchJournal {
         before: field.field.toLowerCase() === "url" ? PRIVATE_URL_VALUE : clone(field.before),
         after: field.afterUnknown ? undefined : field.field.toLowerCase() === "url" ? PRIVATE_URL_VALUE : clone(field.after),
         status: field.status,
-        ...(field.message ? { message: field.message } : {}),
+        ...(field.message ? { message: safeMessage(field.message) } : {}),
         ...(field.recoveryRequired ? { recoveryRequired: true } : {}),
         ...(field.afterUnknown ? { afterUnknown: true,
-          message: [field.message, "实际值未知，请人工核对"].filter(Boolean).join("；") } : {}),
+          message: [safeMessage(field.message), "实际值未知，请人工核对"].filter(Boolean).join("；") } : {}),
       })),
       ...(item.creators ? [{
         operationId: "creators:set",
@@ -894,24 +920,24 @@ export class BatchJournal {
         before: clone(item.creators.before),
         after: item.creators.afterUnknown ? undefined : clone(item.creators.after),
         status: item.creators.status,
-        ...(item.creators.message ? { message: item.creators.message } : {}),
+        ...(item.creators.message ? { message: safeMessage(item.creators.message) } : {}),
         ...(item.creators.recoveryRequired ? { recoveryRequired: true } : {}),
         ...(item.creators.afterUnknown ? { afterUnknown: true,
-          message: [item.creators.message, "实际值未知，请人工核对"].filter(Boolean).join("；") } : {}),
+          message: [safeMessage(item.creators.message), "实际值未知，请人工核对"].filter(Boolean).join("；") } : {}),
       }] : []),
       ...item.createdItems.map((created) => ({
         operationId: (created as JournalCreatedItemWithIdentity).operationId || created.itemKey,
         kind: created.kind,
         label: created.kind === "attachment" ? "附件" : "Note",
         status: created.status,
-        ...(created.message ? { message: created.message } : {}),
+        ...(created.message ? { message: safeMessage(created.message) } : {}),
         ...(created.recoveryRequired ? { recoveryRequired: true } : {}),
         ...(!created.identityUnknown && created.itemKey !== (created as JournalCreatedItemWithIdentity).operationId &&
           ((created as JournalCreatedItemWithIdentity).operationId || created.status === "applied" || created.status === "rolled-back" || created.fingerprint)
           ? { createdItemKey: created.itemKey } : {}),
         ...(created.identityUnknown ? { identityUnknown: true } : {}),
         ...(created.recoveryRequired ? {
-          message: [created.message, created.identityUnknown
+          message: [safeMessage(created.message), created.identityUnknown
             ? "新增子项身份未知，请人工核对本批次父条目下的子项"
             : `新增子项 ${created.itemKey} 仍需人工处理`].filter(Boolean).join("；"),
         } : {}),
@@ -980,7 +1006,7 @@ export class BatchJournal {
   ): void {
     field.status = "failed";
     field.rollbackFailed = true;
-    field.message = errorMessage(error);
+    field.message = rollbackFailure(error);
     operations.push(this.fieldResult(field));
   }
 
@@ -995,7 +1021,7 @@ export class BatchJournal {
   ): void {
     creators.status = "failed";
     creators.rollbackFailed = true;
-    creators.message = errorMessage(error);
+    creators.message = rollbackFailure(error);
     operations.push(this.creatorsResult(creators));
   }
 
