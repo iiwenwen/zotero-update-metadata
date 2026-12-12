@@ -61,6 +61,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     return {
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       creators: preview.creators,
       attachments: preview.attachments,
@@ -296,6 +297,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: journal.id,
       itemKey: journal.key,
+      libraryID: journal.libraryID,
       fields: [{ field: "publisher", local: "", incoming: "新出版社", isConflict: false, defaultChecked: true }],
       attachments: [],
       notes: [],
@@ -385,7 +387,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     }))[0];
 
     expect(preview.status).to.equal("blocked");
-    expect(preview.message).to.include("类型不一致");
+    expect(preview.message).to.include("来源条目类型与当前条目不一致");
     expect(preview.fields).to.deep.equal([]);
     expect(item.counters).to.deep.equal({ set: 0, save: 0 });
   });
@@ -399,6 +401,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const selections = [failedItem, goodItem].map((item) => ({
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "", incoming: "新出版社", isConflict: false, defaultChecked: true }],
       attachments: [{ url: `https://example.test/${item.id}.pdf`, title: "PDF", mimeType: "application/pdf" }],
       notes: [{ content: `note-${item.id}`, defaultChecked: true }],
@@ -435,6 +438,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [],
       attachments: [
         { url: "https://example.test/a.pdf", title: "重复候选", mimeType: "application/pdf" },
@@ -459,6 +463,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const selection = {
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "审核时的值", incoming: "上游新值", isConflict: true, defaultChecked: false }],
       attachments: [{ url: "https://example.test/a.pdf", title: "PDF", mimeType: "application/pdf" }],
       notes: [],
@@ -473,7 +478,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     expect(item.counters.save).to.equal(0);
     expect(attachmentCalls).to.equal(1);
     expect(result.items[0].status).to.equal("partial");
-    expect(result.items[0].operations[0].message).to.include("本地字段已变化");
+    expect(result.items[0].operations[0].message).to.include("此字段在审核后已被修改。本次未覆盖。");
   });
 
   it("planned 异步落盘期间字段变化时重新读取并拒绝覆盖", async function () {
@@ -481,6 +486,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "审核时的值", incoming: "上游新值", isConflict: true, defaultChecked: false }],
       attachments: [],
       notes: [],
@@ -504,6 +510,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [
         { field: "publisher", local: "出版旧值", incoming: "出版新值", isConflict: true, defaultChecked: false },
         { field: "language", local: "语言旧值", incoming: "语言新值", isConflict: true, defaultChecked: false },
@@ -532,6 +539,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "旧值", incoming: "待规范值", isConflict: true, defaultChecked: false }],
       attachments: [],
       notes: [],
@@ -548,6 +556,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "旧值", incoming: "新值", isConflict: true, defaultChecked: false }],
       attachments: [],
       notes: [],
@@ -569,13 +578,19 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [],
       attachments: [{ url: "https://example.test/a.pdf", title: "PDF", mimeType: "application/pdf" }],
       notes: [{ content: "note", defaultChecked: true }],
     }], {
       getItem: () => item,
-      addAttachment: async () => ({ id: 11, key: "ATT1" }),
-      createNote: async () => ({ id: 12, key: "NOTE1" }),
+      port: {
+        createAttachment: async () => ({ id: 11, key: "ATT1" }),
+        getCreatedItemKey: child => child.key,
+        getCreatedItemCreationFingerprint: child => "initial-" + child.id,
+        getCreatedItemFingerprint: child => "initial-" + child.id,
+        createNote: async () => ({ id: 12, key: "NOTE1" }),
+      },
       trashCreatedItem: async (created) => { trashed.push(created.id); },
       onOperationStatus: (event) => {
         if (event.status === "applied") throw new Error("journal unavailable");
@@ -592,19 +607,25 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const result = await api.applyBatch([{
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [],
       attachments: [{ url: "https://example.test/a.pdf", title: "PDF", mimeType: "application/pdf" }],
       notes: [],
     }], {
       getItem: () => item,
-      addAttachment: async () => ({ id: 11, key: "ATT1" }),
+      port: {
+        createAttachment: async () => ({ id: 11, key: "ATT1" }),
+        getCreatedItemKey: child => child.key,
+        getCreatedItemCreationFingerprint: child => "initial-" + child.id,
+        getCreatedItemFingerprint: child => "initial-" + child.id,
+      },
       trashCreatedItem: async () => { throw new Error("trash unavailable"); },
       onOperationStatus: (event) => {
         if (event.status === "applied") throw new Error("journal unavailable");
       },
     });
     expect(result.items[0].operations[0].recoveryRequired).to.equal(true);
-    expect(result.items[0].operations[0].message).to.include("补偿也失败");
+    expect(result.items[0].operations[0].message).to.include("实际结果需人工核对");
   });
 
   it("失败项重试会重新同源预检，且不重复成功字段与附件", async function () {
@@ -661,6 +682,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
       items: [{
         itemID: item.id,
         itemKey: item.key,
+        libraryID: item.libraryID,
         title: item.fields.title,
         status: "failed",
         operations: [{ kind: "creators", identity: "creators:set", status: "failed" }],
@@ -710,6 +732,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const original = {
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "审核时旧值", incoming: "上游新值", isConflict: true, defaultChecked: false }],
       attachments: [],
       notes: [],
@@ -724,6 +747,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
       items: [{
         itemID: item.id,
         itemKey: item.key,
+        libraryID: item.libraryID,
         title: item.fields.title,
         status: "failed",
         operations: [{ kind: "field", identity: "publisher", status: "failed" }],
@@ -744,6 +768,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
     const original = {
       itemID: item.id,
       itemKey: item.key,
+      libraryID: item.libraryID,
       fields: [{ field: "publisher", local: "", incoming: "新值", isConflict: false, defaultChecked: true }],
       attachments: [],
       notes: [],
@@ -758,6 +783,7 @@ describe("batchSyncUpdate（纯 mock，不写真实 Zotero 库）", function () 
       items: [{
         itemID: item.id,
         itemKey: item.key,
+        libraryID: item.libraryID,
         title: item.fields.title,
         status: "failed",
         operations: [{ kind: "field", identity: "publisher", status: "failed" }],

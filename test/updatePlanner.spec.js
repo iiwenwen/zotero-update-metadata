@@ -93,6 +93,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const selection = {
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: [preview.fields[1]],
       attachments: preview.attachments,
       notes: preview.notes,
@@ -142,6 +143,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const plan = api.selectionsToChangePlan("batch-creators", [{
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: [],
       creators: preview.creators,
       attachments: [],
@@ -207,7 +209,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
       invalid.creators = creators;
       const blocked = api.candidateToBatchPreview(item([]), invalid, validator());
       expect(blocked.status).to.equal("blocked");
-      expect(blocked.message).to.include("Creator");
+      expect(blocked.message).to.include("作者与贡献者");
       expect(blocked.fields).to.deep.equal([]);
     }
   });
@@ -223,6 +225,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const selection = {
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       attachments: [],
       notes: [],
@@ -256,6 +259,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const plan = api.selectionsToChangePlan("batch-unknown", [{
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       attachments: preview.attachments,
       notes: preview.notes,
@@ -282,6 +286,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const plan = api.selectionsToChangePlan("batch-invalid-for-type", [{
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       attachments: preview.attachments,
       notes: preview.notes,
@@ -311,6 +316,7 @@ describe("update Planner（候选 → 审核数据 → ChangePlan）", function 
     const plan = api.selectionsToChangePlan("batch-validator-error", [{
       itemID: preview.itemID,
       itemKey: preview.itemKey,
+      libraryID: preview.libraryID,
       fields: preview.fields,
       attachments: [],
       notes: [],

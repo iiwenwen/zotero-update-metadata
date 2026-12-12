@@ -136,7 +136,7 @@ describe("DOISearchRoute（单次尝试、纯 fake Translator）", function () {
       ["invalid-response", "invalid-response", false],
     ];
     for (const [code, outcome, retryable] of cases) {
-      const error = new Error(code);
+      const error = new Error(retryable ? "network timeout" : code);
       error.name = "SearchTranslatorError";
       error.code = code;
       error.retryable = retryable;

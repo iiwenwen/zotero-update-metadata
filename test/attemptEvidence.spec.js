@@ -81,7 +81,8 @@ describe("fallback AttemptEvidence（一次真实调用一条证据）", functio
 
     expect(calls).to.deep.equal([["url.web", 1], ["url.web", 2], ["doi.search", 1]]);
     expect(resolved.attempts).to.have.length(3);
-    expect(resolved.attempts[0]).to.equal(webEvidence[0]);
+    expect(resolved.attempts[0]).to.deep.equal({ ...webEvidence[0], retryable: true });
+    expect(Object.isFrozen(resolved.attempts[0])).to.equal(true);
     expect(resolved.attempts[1].outcome).to.equal("retry-exhausted");
     expect(resolved.attempts[1].errorCode).to.equal("timeout-2");
     expect(resolved.attempts[2].candidateDigest).to.equal(digest);
@@ -109,7 +110,7 @@ describe("fallback AttemptEvidence（一次真实调用一条证据）", functio
 
     const resolved = await resolver.resolve({ item, url: "https://example.test/paper" });
     expect(resolved.terminalOutcome).to.equal("no-safe-candidate");
-    expect(resolved.attempts).to.deep.equal([onlyEvidence]);
+    expect(resolved.attempts).to.deep.equal([{ ...onlyEvidence, retryable: false }]);
     expect(searchCalls).to.equal(0);
   });
 
