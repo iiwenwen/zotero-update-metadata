@@ -548,8 +548,8 @@ describe("batchConfirmDialog", function () {
       const confirm = doc.getElementById("zmta-batch-confirm");
       const footer = root.querySelector(".zmta-footer");
       expect(root).not.to.equal(null);
-      expect(root.textContent).to.include("确认找到的是同一篇文献或同一本书");
-      expect(root.textContent).to.include("已核对标题、作者");
+      expect(root.textContent).to.include("确认是同一条目");
+      expect(root.textContent).to.include("已匹配：标题、作者。请确认来源对应当前条目。");
       expect(root.querySelector(".zmta-technical-details")).to.equal(null);
       expect(root.querySelectorAll(".zmta-section")).to.have.length(3);
       expect(root.textContent).not.to.include("Creator");

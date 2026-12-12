@@ -233,7 +233,8 @@ export interface BatchJournalRecord {
   completedAt?: string;
   /** 单调完成顺序；旧日志可缺失。 */
   completedOrder?: number;
-  status: "running" | "completed" | "partial" | "failed" | "rolled-back" | "rollback-partial";
+  reviewedAt?: string;
+  status: "running" | "reviewed" | "completed" | "partial" | "failed" | "rolled-back" | "rollback-partial";
   items: JournalItemRecord[];
 }
 
@@ -273,6 +274,7 @@ export interface BatchInspectionBatch {
   readonly batchId: string;
   readonly createdAt: string;
   readonly completedAt?: string;
+  readonly reviewedAt?: string;
   readonly status: BatchJournalRecord["status"];
   readonly incomplete: boolean;
   readonly items: readonly BatchInspectionItem[];

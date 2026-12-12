@@ -17,10 +17,18 @@ import type {
 } from "./batchTypes";
 import type { CandidateCreator, SourceEvidence } from "./update/contracts";
 
-export interface BatchJournalStorage {
+interface SnapshotStorage {
   read(): Promise<string | null>;
   write(value: string): Promise<void>;
 }
+
+export interface RecordStorage {
+  readRecords(onDamage?: () => void): Promise<BatchJournalRecord[]>;
+  readRecord(batchId: string): Promise<BatchJournalRecord>;
+  writeRecord(record: BatchJournalRecord): Promise<void>;
+}
+
+export type BatchJournalStorage = SnapshotStorage | RecordStorage;
 
 export interface BatchRollbackAPI {
   getItem(libraryID: number, itemKey: string): Promise<any | null> | any | null;
@@ -92,6 +100,7 @@ const TERMINAL_BATCH_STATUSES = new Set<BatchJournalRecord["status"]>([
 
 const BATCH_STATUSES = new Set<BatchJournalRecord["status"]>([
   "running",
+  "reviewed",
   ...TERMINAL_BATCH_STATUSES,
 ]);
 
@@ -104,6 +113,10 @@ const OPERATION_STATUSES = new Set([
 ]);
 
 const PRIVATE_URL_VALUE = "（URL 值已隐藏）";
+
+function isIncomplete(record: BatchJournalRecord) {
+  return record.status !== "reviewed" && (record.status === "running" || !record.completedAt);
+}
 
 function clone<T>(value: T): T {
   if (value === undefined) return value;
@@ -297,19 +310,20 @@ function isJournalItem(value: unknown): boolean {
     (value.sourceEvidence === undefined || isSourceEvidence(value.sourceEvidence));
 }
 
-function isJournalRecord(value: unknown): value is BatchJournalRecord {
+export function isJournalRecord(value: unknown): value is BatchJournalRecord {
   return isRecord(value) &&
     (value.identityVersion === undefined || value.identityVersion === 2) &&
     typeof value.batchId === "string" &&
     typeof value.createdAt === "string" &&
     isOptionalString(value.completedAt) &&
+    (value.status === "reviewed" ? typeof value.reviewedAt === "string" && !!value.reviewedAt : value.reviewedAt === undefined) &&
     (value.completedOrder === undefined || (Number.isSafeInteger(value.completedOrder) && Number(value.completedOrder) > 0)) &&
     typeof value.status === "string" &&
     BATCH_STATUSES.has(value.status as BatchJournalRecord["status"]) &&
     Array.isArray(value.items) && value.items.every(isJournalItem);
 }
 
-function parseRecords(raw: string | null): BatchJournalRecord[] {
+export function parseRecords(raw: string | null): BatchJournalRecord[] {
   if (raw === null) return [];
   if (!raw.trim()) throw new Error("批次日志文件为空，已停止写入");
   const parsed: unknown = JSON.parse(raw);
@@ -319,7 +333,7 @@ function parseRecords(raw: string | null): BatchJournalRecord[] {
   return parsed;
 }
 
-export class MemoryBatchJournalStorage implements BatchJournalStorage {
+export class MemoryBatchJournalStorage implements SnapshotStorage {
   private value: string | null;
 
   constructor(initialValue: string | null = null) {
@@ -341,7 +355,7 @@ export class MemoryBatchJournalStorage implements BatchJournalStorage {
  */
 export class BatchJournal {
   private queue: Promise<void> = Promise.resolve();
-  private pendingSerialized: string | null = null;
+  private pending?: { records: BatchJournalRecord[]; target: BatchJournalRecord };
 
   constructor(
     private readonly storage: BatchJournalStorage,
@@ -349,7 +363,7 @@ export class BatchJournal {
   ) {}
 
   async startBatch(batchId: string, items: JournalBatchItemInput[]): Promise<BatchJournalRecord> {
-    return this.mutate(async (records) => {
+    return this.mutate(batchId, async (records) => {
       if (records.some((record) => record.batchId === batchId)) {
         throw new Error(`批次已存在：${batchId}`);
       }
@@ -371,7 +385,7 @@ export class BatchJournal {
     itemKey: JournalTarget,
     evidence: SourceEvidence,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
       const sanitized = journalEvidence(evidence);
       if (item.sourceEvidence) {
@@ -381,7 +395,7 @@ export class BatchJournal {
         return null;
       }
       item.sourceEvidence = clone(sanitized);
-    }, true);
+    }, { singleBatch: true, retainOnWriteFailure: true });
   }
 
   async planField(
@@ -389,13 +403,13 @@ export class BatchJournal {
     itemKey: JournalTarget,
     change: Omit<JournalFieldChange, "status" | "message">,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
       if (item.fields.some((field) => field.field === change.field)) {
         throw new Error(`字段操作已存在：${itemKey}/${change.field}`);
       }
       item.fields.push({ ...change, status: "planned" });
-    });
+    }, { singleBatch: true });
   }
 
   async resolveField(
@@ -408,7 +422,7 @@ export class BatchJournal {
     resolvedAfter?: any,
     recoveryRequired = false,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
       const field = item.fields.find((entry) => entry.field === fieldName);
       if (!field) throw new Error(`找不到字段操作：${itemKey}/${fieldName}`);
@@ -423,11 +437,11 @@ export class BatchJournal {
       }
       if (recoveryRequired) field.recoveryRequired = true;
       field.message = message;
-    }, true);
+    }, { singleBatch: true, retainOnWriteFailure: true });
   }
 
   async planCreatedItem(batchId: string, parentItemKey: JournalTarget, input: PlanCreatedItemInput): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, parentItemKey);
       if (item.createdItems.some((entry) =>
         entry.itemKey === input.operationId || (entry as JournalCreatedItemWithIdentity).operationId === input.operationId
@@ -440,7 +454,7 @@ export class BatchJournal {
         operationId: input.operationId,
         status: "planned",
       } as JournalCreatedItemWithIdentity);
-    });
+    }, { singleBatch: true });
   }
 
   async planCreators(
@@ -448,11 +462,11 @@ export class BatchJournal {
     itemKey: JournalTarget,
     change: Pick<JournalCreatorsChange, "before" | "after">,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
       if (item.creators) throw new Error(`Creator 操作已存在：${itemKey}`);
       item.creators = { before: clone(change.before), after: clone(change.after), status: "planned" };
-    });
+    }, { singleBatch: true });
   }
 
   async resolveCreators(
@@ -464,7 +478,7 @@ export class BatchJournal {
     actualAfter?: readonly CandidateCreator[],
     recoveryRequired = false,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, itemKey);
       const creators = item.creators;
       if (!creators) throw new Error(`找不到 Creator 操作：${itemKey}`);
@@ -479,7 +493,7 @@ export class BatchJournal {
       }
       if (recoveryRequired) creators.recoveryRequired = true;
       creators.message = message;
-    }, true);
+    }, { singleBatch: true, retainOnWriteFailure: true });
   }
 
   async resolveCreatedItem(
@@ -493,7 +507,7 @@ export class BatchJournal {
     fingerprint?: string,
     recoveryRequired = false,
   ): Promise<void> {
-    await this.mutate(async (records) => {
+    await this.mutate(batchId, async (records) => {
       const item = this.getMutableItem(records, batchId, parentItemKey);
       const created = item.createdItems.find((entry) =>
         entry.itemKey === operationId || (entry as JournalCreatedItemWithIdentity).operationId === operationId
@@ -519,11 +533,11 @@ export class BatchJournal {
       created.message = message;
       if ((status === "applied" || recoveryRequired) && fingerprint) created.fingerprint = fingerprint;
       if (recoveryRequired) created.recoveryRequired = true;
-    }, true);
+    }, { singleBatch: true, retainOnWriteFailure: true });
   }
 
   async finalizeBatch(batchId: string, status: FinalBatchStatus): Promise<BatchJournalRecord> {
-    return this.mutate(async (records) => {
+    return this.mutate(batchId, async (records) => {
       const record = this.getMutableBatch(records, batchId);
       if (record.status !== "running") throw new Error(`批次已结束：${batchId}`);
       if (record.items.some((item) =>
@@ -539,13 +553,25 @@ export class BatchJournal {
       if (order >= Number.MAX_SAFE_INTEGER) throw new Error("批次完成顺序超出安全范围");
       record.completedOrder = order + 1;
       return clone(record);
-    }, true);
+    }, { retainOnWriteFailure: true });
+  }
+
+  /** 人工核对只解除阻塞，保留原操作，不把未确认的写入变为可撤销项。 */
+  async acknowledgeInterrupted(expected: BatchInspectionBatch): Promise<void> {
+    await this.mutate(expected.batchId, async records => {
+      const record = this.getMutableBatch(records, expected.batchId);
+      if (!isIncomplete(record) || JSON.stringify(this.toInspectionBatch(record, true)) !== JSON.stringify(expected)) {
+        throw new Error("记录已变化，请重新核对");
+      }
+      record.status = "reviewed";
+      record.reviewedAt = this.now();
+    });
   }
 
   async listIncompleteBatches(): Promise<BatchJournalRecord[]> {
     const records = await this.readRecords();
     return records
-      .filter((record) => record.status === "running" || !record.completedAt)
+      .filter(isIncomplete)
       .map(clone);
   }
 
@@ -557,12 +583,10 @@ export class BatchJournal {
 
   async getInspectableBatches(): Promise<BatchInspectionBatch[]> {
     await this.queue;
-    const records = parseRecords(
-      this.pendingSerialized !== null ? this.pendingSerialized : await this.storage.read(),
-    );
+    const records = await this.snapshot();
     const selected = records
       .map((record, index) => ({ record, index }))
-      .filter(({ record }) => record.status === "running" || !record.completedAt);
+      .filter(({ record }) => isIncomplete(record));
     const latestTerminal = this.latestTerminal(records);
     if (latestTerminal) {
       selected.push({ record: latestTerminal, index: records.indexOf(latestTerminal) });
@@ -584,12 +608,12 @@ export class BatchJournal {
   }
 
   /** 全部可读历史仅供展示；不改变“最近可撤销批次”的选择规则。 */
-  async getHistoryBatches(): Promise<BatchInspectionBatch[]> {
+  async getHistoryBatches(onDamage?: () => void): Promise<BatchInspectionBatch[]> {
     await this.queue;
-    const records = parseRecords(this.pendingSerialized !== null ? this.pendingSerialized : await this.storage.read());
+    const records = await this.snapshot(onDamage);
     const ordered = records.map((record, index) => ({ record, index })).sort((a, b) => {
-      const aIncomplete = a.record.status === "running" || !a.record.completedAt;
-      const bIncomplete = b.record.status === "running" || !b.record.completedAt;
+      const aIncomplete = isIncomplete(a.record);
+      const bIncomplete = isIncomplete(b.record);
       if (aIncomplete !== bIncomplete) return aIncomplete ? -1 : 1;
       if (aIncomplete) return b.record.createdAt.localeCompare(a.record.createdAt) || b.index - a.index;
       // 与撤销使用同一完成序号；旧日志以完成时间和写入位置补序。
@@ -601,10 +625,10 @@ export class BatchJournal {
 
   async getUndoState() {
     await this.queue;
-    const records = parseRecords(this.pendingSerialized ?? await this.storage.read());
+    const records = await this.snapshot();
     const decision = this.undoDecision(records);
     return {
-      incompleteCount: records.filter(record => record.status === "running" || !record.completedAt).length,
+      incompleteCount: records.filter(isIncomplete).length,
       hasInspectableBatches: records.length > 0,
       hasUndoableBatch: Boolean(decision.batch),
       undoBatchId: decision.batch?.batchId,
@@ -618,7 +642,7 @@ export class BatchJournal {
   }
 
   async rollbackLatest(api: BatchRollbackAPI, options: { expectedBatchId?: string; onItemComplete?: (title: string, completed: number, total: number) => void } = {}): Promise<BatchRollbackResult | null> {
-    return this.mutate(async (records, persist) => {
+    return this.mutate(null, async (records, persist) => {
       const record = this.requireUndoTarget(records);
       if (!record) return null;
 
@@ -684,7 +708,7 @@ export class BatchJournal {
               this.markCreatorsRollbackFailure(appliedCreators, error, operations);
               result.failed += 1;
             }
-            await persist();
+            await persist(record);
           }
 
           if (!item) {
@@ -696,7 +720,7 @@ export class BatchJournal {
               this.markCreatorsRollbackFailure(appliedCreators, new Error("找不到原条目"), operations);
               result.failed += 1;
             }
-            if (appliedFields.some((field) => field.status === "failed") || appliedCreators?.status === "failed") await persist();
+            if (appliedFields.some((field) => field.status === "failed") || appliedCreators?.status === "failed") await persist(record);
           } else {
             for (const field of appliedFields) {
               let current: any;
@@ -705,7 +729,7 @@ export class BatchJournal {
               } catch (error) {
                 this.markRollbackFailure(field, error, operations);
                 result.failed += 1;
-                await persist();
+                await persist(record);
                 continue;
               }
 
@@ -714,7 +738,7 @@ export class BatchJournal {
                 field.message = localized("当前值已变化，未覆盖", "The value changed and was kept.");
                 operations.push(this.fieldResult(field));
                 result.conflicts += 1;
-                await persist();
+                await persist(record);
                 continue;
               }
 
@@ -731,7 +755,7 @@ export class BatchJournal {
               if (outcome.status === "rolled-back") result.rolledBack += 1;
               else if (outcome.status === "rollback-conflict") result.conflicts += 1;
               else result.failed += 1;
-              await persist();
+              await persist(record);
             }
 
             if (appliedCreators?.status === "applied") {
@@ -741,7 +765,7 @@ export class BatchJournal {
               } catch (error) {
                 this.markCreatorsRollbackFailure(appliedCreators, error, operations);
                 result.failed += 1;
-                await persist();
+                await persist(record);
                 current = [];
               }
 
@@ -766,7 +790,7 @@ export class BatchJournal {
                   else if (outcome.status === "rollback-conflict") result.conflicts += 1;
                   else result.failed += 1;
                 }
-                await persist();
+                await persist(record);
               }
             }
           }
@@ -780,7 +804,7 @@ export class BatchJournal {
               created.message = localized("新增内容已变化或无法确认归属，已保留。", "The new item was kept because it changed or could not be verified.");
               operations.push(this.createdItemResult(created));
               result.conflicts += 1;
-              await persist();
+              await persist(record);
               continue;
             }
             await api.trashItem(journalItem.libraryID, created.itemKey, created.fingerprint);
@@ -798,7 +822,7 @@ export class BatchJournal {
             if (conflict) result.conflicts += 1;
             else result.failed += 1;
           }
-          await persist();
+          await persist(record);
         }
 
         if (operations.length > 0) result.items.push(this.rollbackItemResult(journalItem, operations));
@@ -807,9 +831,9 @@ export class BatchJournal {
       }
 
       record.status = result.conflicts === 0 && result.failed === 0 ? "rolled-back" : "rollback-partial";
-      await persist();
+      await persist(record);
       return clone(result);
-    }, true);
+    }, { retainOnWriteFailure: true });
   }
 
   private async readRecords(): Promise<BatchJournalRecord[]> {
@@ -817,41 +841,53 @@ export class BatchJournal {
     return this.loadRecords();
   }
 
-  private async loadRecords(): Promise<BatchJournalRecord[]> {
-    let raw: string | null;
-    if (this.pendingSerialized !== null) {
-      // applied/failed 状态的落盘若瞬时失败，保留完整快照并在任何后续操作前强制重刷。
-      // 持续失败会继续抛错，调用层不能把批次误报为已完成。
-      await this.storage.write(this.pendingSerialized);
-      raw = this.pendingSerialized;
-      this.pendingSerialized = null;
-    } else {
-      raw = await this.storage.read();
+  private async snapshot(onDamage?: () => void): Promise<BatchJournalRecord[]> {
+    if (!("readRecords" in this.storage)) {
+      return this.pending?.records ?? parseRecords(await this.storage.read());
     }
-    return parseRecords(raw);
+    const records = await this.storage.readRecords(onDamage);
+    const pending = this.pending?.target;
+    return pending ? records.map(entry => entry.batchId === pending.batchId ? pending : entry) : records;
+  }
+
+  private async save(records: BatchJournalRecord[], target: BatchJournalRecord) {
+    if ("writeRecord" in this.storage) await this.storage.writeRecord(target);
+    else await this.storage.write(JSON.stringify(records));
+  }
+
+  private async loadRecords(singleBatchId?: string): Promise<BatchJournalRecord[]> {
+    if (this.pending) {
+      // 在下一次操作前重刷写入结果，展示查询不触发重试。
+      await this.save(this.pending.records, this.pending.target);
+      this.pending = undefined;
+    }
+    if (singleBatchId !== undefined && "readRecord" in this.storage) {
+      return [await this.storage.readRecord(singleBatchId)];
+    }
+    return this.snapshot();
   }
 
   private mutate<T>(
+    batchId: string | null,
     action: (
       records: BatchJournalRecord[],
-      persist: () => Promise<void>,
+      persist: (target: BatchJournalRecord) => Promise<void>,
     ) => Promise<T>,
-    retainOnWriteFailure = false,
+    options: { singleBatch?: boolean; retainOnWriteFailure?: boolean } = {},
   ): Promise<T> {
     const run = this.queue.then(async () => {
-      const records = await this.loadRecords();
-      const persist = async () => {
-        const serialized = JSON.stringify(records);
+      const records = await this.loadRecords(options.singleBatch && batchId !== null ? batchId : undefined);
+      const persist = async (target: BatchJournalRecord) => {
         try {
-          await this.storage.write(serialized);
-          if (this.pendingSerialized === serialized) this.pendingSerialized = null;
+          await this.save(records, target);
         } catch (error) {
-          if (retainOnWriteFailure) this.pendingSerialized = serialized;
+          if (options.retainOnWriteFailure) this.pending = { records, target };
           throw error;
         }
       };
       const result = await action(records, persist);
-      if (result !== null) await persist();
+      // 撤销在每项及终态显式提交，无需重复写入终态。
+      if (batchId !== null && result !== null) await persist(this.getMutableBatch(records, batchId));
       return result;
     });
     this.queue = run.then(() => undefined, () => undefined);
@@ -891,8 +927,9 @@ export class BatchJournal {
       createdAt: record.createdAt,
       ...(record.completedAt ? { completedAt: record.completedAt } : {}),
       status: record.status,
+      ...(record.reviewedAt ? { reviewedAt: record.reviewedAt } : {}),
       ...(ambiguousItems(record) ? { ambiguous: true } : {}),
-      incomplete: record.status === "running" || !record.completedAt,
+      incomplete: isIncomplete(record),
       items: record.items.map((item) => this.toInspectionItem(item, history && !record.identityVersion)),
     };
   }
@@ -974,7 +1011,7 @@ export class BatchJournal {
     const latest = this.latestTerminal(records);
     const index = latest ? records.indexOf(latest) : -1;
     const blockers = records.slice(index + 1)
-      .filter(record => record.status === "running" || !record.completedAt)
+      .filter(isIncomplete)
       .map(record => record.batchId);
     if (blockers.length) return { batch: null, reason: "incomplete", blockers };
     if (latest && ambiguousItems(latest)) return { batch: null, reason: "ambiguous", blockers };

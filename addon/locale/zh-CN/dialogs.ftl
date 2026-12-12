@@ -165,6 +165,11 @@ dlg-result-done = 完成
 
 ## 更新记录
 dlg-history-title = 更新记录
+dlg-history-batch-reviewed = 中断后已核对
+dlg-history-review = 已逐项核对，解除阻塞
+dlg-history-review-confirm = 已核对原条目、附件和笔记？确认后，这次中断将不再阻止撤销较早的更新。此操作只标记记录，不会修改条目，也不会重做或撤销这次更新。
+dlg-history-review-failed = 未能标记为已核对。请等待当前任务结束后重新读取记录，再次核对。
+dlg-history-reviewed-meta = 开始：{ $start } · 核对：{ $end } · { $items } 个条目 · { $ops } 项操作
 dlg-history-batch-running = 进行中
 dlg-history-batch-completed = 已完成
 dlg-history-batch-partial = 部分完成

@@ -5,7 +5,7 @@ import { DIALOG_STYLES, markDialogWindow } from "./dialogStyles";
 import { fillCopy, type DialogCopy, type MessageId } from "./dialogCopy";
 import { creatorRoleLabel, metadataFieldLabel, metadataRouteLabel, metadataSourceLabel, metadataRecordTime } from "./metadataDisplay";
 import { localized } from "../utils/locale";
-// 批次状态 UI：只消费 journal 的不可变展示快照，不查询条目、不访问来源、不提供写入动作。
+// 批次状态 UI：只消费 journal 的不可变展示快照，不查询条目、不访问来源、仅将核对请求交给运行时。
 
 import type {
   BatchInspectionBatch,
@@ -41,6 +41,7 @@ export const BATCH_STATUS_ELEMENT_IDS = Object.freeze({
 
 const BATCH_STATUS_MESSAGE_IDS: Record<BatchInspectionBatch["status"], MessageId> = {
   running: "dlg-history-batch-running",
+  reviewed: "dlg-history-batch-reviewed",
   completed: "dlg-history-batch-completed",
   partial: "dlg-history-batch-partial",
   failed: "dlg-history-batch-failed",
@@ -64,6 +65,7 @@ const OPERATION_KIND_MESSAGE_IDS: Record<BatchInspectionOperation["kind"], Messa
 };
 
 export const BATCH_STATUS_COPY_IDS: readonly MessageId[] = Object.freeze([
+  "dlg-history-review", "dlg-history-review-confirm", "dlg-history-review-failed", "dlg-history-reviewed-meta",
   "dlg-history-title", "dlg-history-none", "dlg-history-no-operations", "dlg-history-no-items",
   "dlg-history-latest", "dlg-history-earlier", "dlg-history-technical", "dlg-history-locate",
   "dlg-history-locate-title", "dlg-history-locate-disabled", "dlg-history-locate-failed",
@@ -288,7 +290,7 @@ export function buildBatchStatusDialogLayout(
   batches: readonly BatchInspectionBatch[],
   copy: DialogCopy,
   options: BatchStatusDisplayOptions = {},
-  actions: { locate?: (item: BatchInspectionBatch["items"][number]) => void } = {},
+  actions: { review?: (batch: BatchInspectionBatch) => void; locate?: (item: BatchInspectionBatch["items"][number]) => void } = {},
 ): { layout: any; fills: any[] } {
   const showTechnicalDetails = options.showTechnicalDetails === true;
   const summary = summarizeBatchStatus(batches);
@@ -316,10 +318,10 @@ export function buildBatchStatusDialogLayout(
     const metaID = `zmta-status-batch-meta-${index}`;
     fills.push({
       elementID: metaID,
-      id: "dlg-history-batch-meta",
+      id: batch.reviewedAt ? "dlg-history-reviewed-meta" : "dlg-history-batch-meta",
       args: {
         start: metadataRecordTime(batch.createdAt),
-        end: metadataRecordTime(batch.completedAt),
+        end: metadataRecordTime(batch.reviewedAt ?? batch.completedAt),
         items: batch.items.length,
         ops: batch.items.reduce((count, item) => count + item.operations.length, 0),
       },
@@ -340,6 +342,11 @@ export function buildBatchStatusDialogLayout(
           tag: "p", namespace: "html", properties: { textContent: batch.ambiguous
             ? localized("旧记录无法确认文库归属。请手动核对，不要按此记录撤销。", "This record cannot identify the library. Verify it manually. Undo is unavailable.")
             : localized("更新曾中断。请定位原条目，逐项对照更新前后的值，并检查新增附件和笔记。计划中的操作可能已写入，请勿直接重复执行。", "This update was interrupted. Locate the original item, compare the values and check new attachments and notes. Planned changes may already be saved. Do not repeat them without checking.") },
+        }] : []),
+        ...(batch.incomplete && !batch.ambiguous && actions.review && !options.error ? [{
+          tag: "button", namespace: "html", id: `zmta-history-review-${index}`,
+          attributes: { type: "button" }, properties: { textContent: copy.text("dlg-history-review") },
+          listeners: [{ type: "click", listener: () => actions.review?.(batch) }],
         }] : []),
         ...(showTechnicalDetails
           ? [buildTechnicalDetails([
@@ -398,11 +405,12 @@ export function getBatchStatusDialogOptions() {
   return { width: 980, height: 700, centerscreen: true, resizable: true, noDialogMode: true };
 }
 
-/** 打开只读状态窗口；唯一完成方式是关闭，重复按钮/窗口事件只结算一次。 */
+/** 打开更新记录窗口；唯一完成方式是关闭，重复按钮/窗口事件只结算一次。 */
 export interface BatchStatusDialogObserver {
   /** 只供宿主机制测试观察真实 DialogHelper；生产调用不传。 */
   onOpen?(dialog: any): void;
   onReloadRequest?(): void;
+  onReview?(batch: BatchInspectionBatch): Promise<void>;
   onLocate?(item: BatchInspectionBatch["items"][number]): Promise<void>;
 }
 
@@ -422,15 +430,31 @@ export function showBatchStatusDialog(
         showTechnicalDetails: displayOptions?.showTechnicalDetails
           ?? getPref("showTechnicalDetails") === true,
         ...displayOptions,
-      }, { locate: observer.onLocate ? item => {
-        if (!owned?.active()) return;
-        void observer.onLocate!(item).catch(error => {
+      }, {
+        review: observer.onReview ? async batch => {
+          if (!owned.active() || !dialog.window.confirm(copy.text("dlg-history-review-confirm")) || !owned.active()) return;
+          try {
+            await observer.onReview!(batch);
+            if (!owned.active()) return;
+            finish();
+            dialog.window.close();
+          } catch (error) {
+            Zotero.debug(`[zmta] 核对失败：${error}`);
+            if (!owned.active()) return;
+            const message = dialog.window.document.getElementById("zmta-records-message");
+            if (message) message.textContent = copy.text("dlg-history-review-failed");
+          }
+        } : undefined,
+        locate: observer.onLocate ? item => {
           if (!owned?.active()) return;
-          const message = dialog.window?.document?.getElementById("zmta-records-message");
-          Zotero.debug(`[zmta] 定位失败：${error}`);
-          if (message) message.textContent = copy.text("dlg-history-locate-failed");
-        });
-      } : undefined });
+          void observer.onLocate!(item).catch(error => {
+            if (!owned?.active()) return;
+            const message = dialog.window?.document?.getElementById("zmta-records-message");
+            Zotero.debug(`[zmta] 定位失败：${error}`);
+            if (message) message.textContent = copy.text("dlg-history-locate-failed");
+          });
+        } : undefined,
+      });
       fills = built.fills;
       built.layout.styles.gridColumn = "1 / -1";
       dialog.addCell(0, 0, built.layout, true);

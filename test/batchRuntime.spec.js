@@ -453,7 +453,9 @@ describe("batchRuntime（核心与持久日志接线）", function () {
         fileHost: {
           dataDirectory: "/virtual",
           join: (...parts) => parts.join("/"),
-          exists: async () => true,
+          exists: async path => !path.includes("batch-index") && !path.includes("corrupt-"),
+          list: async () => ["batch-journal.json"],
+          copy: async () => {},
           read: async () => { throw new Error("磁盘读取失败"); },
           ensureDirectory: async () => {},
           write: async () => {},
@@ -468,7 +470,9 @@ describe("batchRuntime（核心与持久日志接线）", function () {
         fileHost: {
           dataDirectory: "/virtual",
           join: (...parts) => parts.join("/"),
-          exists: async () => true,
+          exists: async path => !path.includes("batch-index") && !path.includes("corrupt-"),
+          list: async () => ["batch-journal.json"],
+          copy: async () => {},
           read: async () => new Uint8Array([0xff]),
           ensureDirectory: async () => {},
           write: async () => {},

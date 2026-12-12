@@ -76,6 +76,26 @@ describe("batchStatusDialog", function () {
     ({ copy } = loadDialogCopy());
   });
 
+  it("仅向可确认归属的中断批次提供核对操作，损坏时只读", function () {
+    const records = batches();
+    const selected = [];
+    const build = options => api.buildBatchStatusDialogLayout(records, copy, options, {
+      review: batch => selected.push(batch),
+    }).layout;
+    const findButtons = node => [
+      ...(node.id?.startsWith("zmta-history-review-") ? [node] : []),
+      ...(node.children || []).flatMap(findButtons),
+    ];
+    const buttons = findButtons(build({}));
+    expect(buttons).to.have.length(1);
+    buttons[0].listeners[0].listener();
+    expect(selected).to.deep.equal([records[0]]);
+    expect(findButtons(build({ error: "记录损坏" }))).to.have.length(0);
+    records[0].ambiguous = true;
+    expect(findButtons(build({}))).to.have.length(0);
+    expect(api.getBatchStatusLabel("reviewed", copy)).to.equal("中断后已核对");
+  });
+
   it("稳定映射批次与操作状态标签", function () {
     expect(api.getBatchStatusLabel("running", copy)).to.equal("进行中");
     expect(api.getBatchStatusLabel("rollback-partial", copy)).to.equal("部分撤销");

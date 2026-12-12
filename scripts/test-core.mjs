@@ -1,3 +1,4 @@
+import { core } from "./test-suites.mjs";
 // 无宿主、无网络的核心回归入口；Zotero 显示／写库验证仍使用独立宿主套件。
 import { build } from "esbuild";
 import Mocha from "mocha";
@@ -34,12 +35,7 @@ globalThis.Zotero = {
 };
 const mocha = new Mocha({ timeout: 5000 });
 if (process.argv[2]) mocha.grep(new RegExp(process.argv[2]));
-for (const file of [
-  "updateContracts", "resolutionContracts", "doiNormalizer", "doiFallbackResolver",
-  "webTranslator", "searchTranslator", "mockMetadataResolver", "httpRequestProtection",
-  "changeExecutor", "batchJournal", "batchIdentity", "matchingSafety", "batchInspection", "zoteroMutationPort", "deliverySafety",
-  "asyncMutationBoundaries", "deliveryClosure", "review006Fixes", "review006Followup",
-]) {
+for (const file of core) {
   const filename = path.join(root, `test/${file}.spec.js`);
   // 宿主套件使用 CommonJS；不改原文件，也不让 Node 的 type:module 改变其语义。
   mocha.suite.emit("pre-require", globalThis, filename, mocha);

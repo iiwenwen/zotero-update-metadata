@@ -17,6 +17,8 @@ export default defineConfig({
   namespace: "zmta",
   // 仅测试客户端接收；不把维护者机器路径写入源码或生产插件。
   test: {
+    entries: ".scaffold/host-tests",
+    waitForPlugin: "() => !!Zotero.zmtaAddon?.data.initialized",
     prefs: { "extensions.zmta.testProjectRoot": process.cwd() },
   },
   updateURL: pkg.version.includes("-")
